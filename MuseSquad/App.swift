@@ -1,6 +1,53 @@
 import SwiftUI
 import LocalAuthentication
 import UIKit
+import WebKit
+
+
+// Keyboard selalu bisa diturunkan: ketuk di luar kolom, tombol Selesai,
+// gulir layar, dan sesudah aksi simpan/kirim.
+func tutupKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+final class PenutupKeyboard: NSObject, UIGestureRecognizerDelegate {
+    static let bersama = PenutupKeyboard()
+    private weak var jendela: UIWindow?
+    func pasang() {
+        DispatchQueue.main.async {
+            guard let w = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows })
+                .first(where: { $0.isKeyWindow }) ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows }).first,
+                  self.jendela !== w else { return }
+            self.jendela = w
+            let ketuk = UITapGestureRecognizer(target: self, action: #selector(self.ketukDiLuar))
+            ketuk.cancelsTouchesInView = false
+            ketuk.delegate = self
+            w.addGestureRecognizer(ketuk)
+        }
+    }
+    @objc private func ketukDiLuar() { tutupKeyboard() }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var v = touch.view
+        while let kini = v {
+            // Jangan ganggu ketukan di kolom isian dan di halaman web sesi.
+            if kini is UITextField || kini is UITextView || kini is WKWebView { return false }
+            v = kini.superview
+        }
+        return true
+    }
+}
+extension View {
+    func tombolSelesaiKeyboard() -> some View {
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Selesai") { tutupKeyboard() }
+            }
+        }
+        .onAppear { PenutupKeyboard.bersama.pasang() }
+    }
+}
 
 @main
 struct MuseSquadApp: App {
@@ -58,6 +105,7 @@ struct KunciView: View {
                 SecureField("PIN", text: $pin).keyboardType(.numberPad)
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 220)
                 Button("Buka dengan PIN") {
+                    tutupKeyboard()
                     if pin == UserDefaults.standard.string(forKey: "ms.pin") { store.terkunci = false }
                     else { pesan = "PIN salah" }
                 }.buttonStyle(.borderedProminent)
@@ -66,6 +114,7 @@ struct KunciView: View {
             }.padding()
         }
         .preferredColorScheme(.dark)
+        .tombolSelesaiKeyboard()
     }
     func biometrik() {
         let ctx = LAContext()

@@ -164,9 +164,10 @@ struct LainnyaView: View {
                                 .onChange(of: store.pinAktif) { _ in store.simpan() }
                             SecureField("PIN baru (angka)", text: $pinBaru).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
                             Button("Simpan PIN") {
+                                tutupKeyboard()
                                 if pinBaru.count >= 4 {
                                     UserDefaults.standard.set(pinBaru, forKey: "ms.pin")
-                                    store.pinAktif = true; store.simpan(); status = "PIN tersimpan"
+                                    store.pinAktif = true; store.simpan(); status = "PIN tersimpan"; pinBaru = ""
                                 } else { status = "PIN minimal 4 angka" }
                             }.buttonStyle(.bordered)
                         } }
@@ -181,7 +182,9 @@ struct LainnyaView: View {
                         }
                     }.padding()
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
+            .tombolSelesaiKeyboard()
             .navigationTitle("Lainnya")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $bagikan) { b in BagikanView(url: b.url) }
@@ -204,6 +207,7 @@ struct LainnyaView: View {
         }
     }
     func ekspor() {
+        tutupKeyboard()
         guard password.count >= 4 else { status = "Isi kata sandi berkas dulu (min. 4)"; return }
         SesiTransfer.ekspor(store: store, akunDipilih: store.akunList, password: password) { r in
             switch r {
@@ -213,6 +217,7 @@ struct LainnyaView: View {
         }
     }
     func eksporBackup() {
+        tutupKeyboard()
         guard password.count >= 4 else { status = "Isi kata sandi berkas dulu (min. 4)"; return }
         do {
             let obj: [String: Any] = ["akun": store.akunList.map { ["nama": $0.nama, "email": $0.email] },
@@ -224,6 +229,7 @@ struct LainnyaView: View {
         } catch { status = "Backup gagal: \(error.localizedDescription)" }
     }
     func kirimSemua(prompt: String, label: String) {
+        tutupKeyboard()
         guard !prompt.isEmpty, !store.akunList.isEmpty else { status = "Isi pesan dan pastikan ada akun"; return }
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[\(label)] " + prompt, dariSaya: true))
         kirimKe(store.akunList, prompt: prompt, indeks: 0)
@@ -246,6 +252,7 @@ struct LainnyaView: View {
         }
     }
     func jalankanRantai() {
+        tutupKeyboard()
         let langkah = rantai.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
         guard !langkah.isEmpty, !store.akunList.isEmpty else { status = "Isi langkah dan pastikan ada akun"; return }
         status = "Rantai berjalan, hasil tampil di Talk"

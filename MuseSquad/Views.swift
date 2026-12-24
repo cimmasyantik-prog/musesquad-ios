@@ -99,7 +99,9 @@ struct AkunView: View {
                         }
                     }.padding()
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
+            .tombolSelesaiKeyboard()
             .navigationTitle("MuseSquad")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -174,6 +176,7 @@ struct TalkView: View {
                                 ForEach(store.pesan) { p in gelembung(p).id(p.id) }
                             }.padding()
                         }
+                        .scrollDismissesKeyboard(.interactively)
                         .onChange(of: store.pesan.count) { _ in
                             if let last = store.pesan.last { withAnimation { pembaca.scrollTo(last.id, anchor: .bottom) } }
                         }
@@ -191,6 +194,7 @@ struct TalkView: View {
                     }.padding(.horizontal).padding(.bottom, 8)
                 }
             }
+            .tombolSelesaiKeyboard()
             .navigationTitle("Talk / Grup")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -214,6 +218,7 @@ struct TalkView: View {
         return store.akunList.filter { t.contains("@" + $0.nama.lowercased()) }
     }
     func kirim() {
+        tutupKeyboard()
         let prompt = teks; let tujuan = target()
         guard !tujuan.isEmpty else { return }
         teks = ""; mengirim = true
