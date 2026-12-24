@@ -1,0 +1,160 @@
+import SwiftUI
+import WebKit
+import Network
+import LocalAuthentication
+import CryptoKit
+import CommonCrypto
+
+struct Akun: Identifiable, Codable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var nama: String
+    var email: String = ""
+    var dibuat: Date = Date()
+    var terakhirDibuka: Date?
+    var tokenInfo: String = ""
+}
+
+struct PesanTalk: Identifiable, Codable {
+    var id: UUID = UUID()
+    var pengirim: String
+    var teks: String
+    var waktu: Date = Date()
+    var status: String = "selesai"
+    var dariSaya: Bool = false
+}
+
+enum Tema: String, CaseIterable, Codable {
+    case ungu = "Ungu Elegan"
+    case biru = "Biru Malam"
+    case teal = "Teal Segar"
+    case gelap = "Hitam Premium"
+    var warna: [Color] {
+        switch self {
+        case .ungu: return [Color(red:0.45,green:0.30,blue:0.95), Color(red:0.25,green:0.45,blue:1.0)]
+        case .biru: return [Color(red:0.10,green:0.35,blue:0.95), Color(red:0.10,green:0.70,blue:0.95)]
+        case .teal: return [Color(red:0.0,green:0.65,blue:0.60), Color(red:0.15,green:0.80,blue:0.45)]
+        case .gelap: return [Color(red:0.16,green:0.16,blue:0.22), Color(red:0.35,green:0.30,blue:0.55)]
+        }
+    }
+    var gradien: LinearGradient { LinearGradient(colors: warna, startPoint: .topLeading, endPoint: .bottomTrailing) }
+}
+
+final class RegionOtomatis: ObservableObject {
+    @Published var negara: String = "Mendeteksi jaringan…"
+    @Published var kodeNegara: String = ""
+    @Published var ip: String = ""
+    @Published var zonaWaktu: String = TimeZone.current.identifier
+    @Published var bahasa: String = Locale.current.identifier
+    private let monitor = NWPathMonitor()
+    private let antre = DispatchQueue(label: "region.monitor")
+    init() {
+        monitor.pathUpdateHandler = { [weak self] _ in
+            DispatchQueue.main.async { self?.perbarui() }
+        }
+        monitor.start(queue: antre)
+        perbarui()
+    }
+    func perbarui() {
+        zonaWaktu = TimeZone.current.identifier
+        bahasa = Locale.current.identifier
+        guard let url = URL(string: "https://api.country.is/") else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let kode = obj["country"] as? String else { return }
+            DispatchQueue.main.async {
+                self?.kodeNegara = kode
+                self?.ip = (obj["ip"] as? String) ?? ""
+                self?.negara = Locale.current.localizedString(forRegionCode: kode) ?? kode
+                self?.zonaWaktu = TimeZone.current.identifier
+            }
+        }.resume()
+    }
+    var ringkas: String { "\(kodeNegara.isEmpty ? "" : kodeNegara + " · ")\(negara) · \(zonaWaktu)" }
+}
+
+final class AppStore: ObservableObject {
+    @Published var akunList: [Akun] = []
+    @Published var pesan: [PesanTalk] = []
+    @Published var tema: Tema = .ungu
+    @Published var pinAktif: Bool = false
+    @Published var terkunci: Bool = false
+    static let urlMuse = URL(string: "https://muse.ai")!
+    init() { muat(); terkunci = pinAktif }
+    func simpan() {
+        let d = UserDefaults.standard
+        if let x = try? JSONEncoder().encode(akunList) { d.set(x, forKey: "ms.akun") }
+        if let x = try? JSONEncoder().encode(pesan) { d.set(x, forKey: "ms.pesan") }
+        d.set(tema.rawValue, forKey: "ms.tema")
+        d.set(pinAktif, forKey: "ms.pinAktif")
+    }
+    func muat() {
+        let d = UserDefaults.standard
+        if let x = d.data(forKey: "ms.akun"), let v = try? JSONDecoder().decode([Akun].self, from: x) { akunList = v }
+        if let x = d.data(forKey: "ms.pesan"), let v = try? JSONDecoder().decode([PesanTalk].self, from: x) { pesan = v }
+        if let t = d.string(forKey: "ms.tema"), let v = Tema(rawValue: t) { tema = v }
+        pinAktif = d.bool(forKey: "ms.pinAktif")
+    }
+    func tambah(nama: String, email: String = "") -> Akun {
+        let a = Akun(nama: nama, email: email); akunList.append(a); simpan(); return a
+    }
+    func hapus(_ a: Akun) {
+        akunList.removeAll { $0.id == a.id }; simpan()
+        WKWebsiteDataStore(forIdentifier: a.id).removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+    }
+    func gantiNama(_ a: Akun, _ nama: String) {
+        if let i = akunList.firstIndex(where: { $0.id == a.id }) { akunList[i].nama = nama; simpan() }
+    }
+    func tandaiDibuka(_ a: Akun) {
+        if let i = akunList.firstIndex(where: { $0.id == a.id }) { akunList[i].terakhirDibuka = Date(); simpan() }
+    }
+    func setToken(_ a: Akun, _ info: String) {
+        if let i = akunList.firstIndex(where: { $0.id == a.id }) { akunList[i].tokenInfo = info; simpan() }
+    }
+    func tambahPesan(_ p: PesanTalk) { pesan.append(p); simpan() }
+    func perbaruiPesan(id: UUID, teks: String, status: String) {
+        if let i = pesan.firstIndex(where: { $0.id == id }) { pesan[i].teks = teks; pesan[i].status = status; simpan() }
+    }
+}
+
+// MARK: - Kripto format .musesession (kompatibel Windows/Android)
+enum SesiCrypto {
+    static func kunci(password: String, salt: Data, iterasi: Int) -> SymmetricKey {
+        var out = Data(count: 32)
+        let pw = Array(password.utf8)
+        _ = out.withUnsafeMutableBytes { buf in
+            salt.withUnsafeBytes { sbuf in
+                CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pw, pw.count,
+                    sbuf.baseAddress?.assumingMemoryBound(to: UInt8.self), salt.count,
+                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterasi),
+                    buf.baseAddress?.assumingMemoryBound(to: UInt8.self), 32)
+            }
+        }
+        return SymmetricKey(data: out)
+    }
+    static func enkripsi(plaintext: Data, password: String) throws -> Data {
+        let salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let key = kunci(password: password, salt: salt, iterasi: 310000)
+        let sealed = try AES.GCM.seal(plaintext, using: key)
+        let data = sealed.ciphertext + sealed.tag
+        let obj: [String: Any] = ["format": "musesquad-session", "version": 1,
+            "created": ISO8601DateFormatter().string(from: Date()),
+            "kdf": "PBKDF2-SHA256", "iterations": 310000,
+            "salt": salt.base64EncodedString(), "iv": Data(sealed.nonce).base64EncodedString(),
+            "cipher": "AES-256-GCM", "data": data.base64EncodedString()]
+        return try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted])
+    }
+    static func dekripsi(berkas: Data, password: String) throws -> Data {
+        guard let obj = try JSONSerialization.jsonObject(with: berkas) as? [String: Any],
+              obj["format"] as? String == "musesquad-session",
+              let saltB = obj["salt"] as? String, let salt = Data(base64Encoded: saltB),
+              let ivB = obj["iv"] as? String, let iv = Data(base64Encoded: ivB),
+              let dataB = obj["data"] as? String, let data = Data(base64Encoded: dataB),
+              data.count > 16 else { throw NSError(domain: "MuseSquad", code: 1, userInfo: [NSLocalizedDescriptionKey: "Berkas bukan .musesession yang valid"]) }
+        let iterasi = (obj["iterations"] as? Int) ?? 310000
+        let key = kunci(password: password, salt: salt, iterasi: iterasi)
+        let nonce = try AES.GCM.Nonce(data: iv)
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: data.dropLast(16), tag: data.suffix(16))
+        return try AES.GCM.open(box, using: key)
+    }
+}

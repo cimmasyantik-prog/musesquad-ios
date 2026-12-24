@@ -1,0 +1,275 @@
+import SwiftUI
+import WebKit
+import UniformTypeIdentifiers
+import LocalAuthentication
+
+struct BerkasKirim: Identifiable { let id = UUID(); let url: URL }
+struct BagikanView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+enum SesiTransfer {
+    static func ekspor(store: AppStore, akunDipilih: [Akun], password: String, selesai: @escaping (Result<URL, Error>) -> Void) {
+        var hasil: [[String: Any]] = []
+        let grup = DispatchGroup()
+        for akun in akunDipilih {
+            grup.enter()
+            WKWebsiteDataStore(forIdentifier: akun.id).httpCookieStore.getAllCookies { cookies in
+                let relevan = cookies.filter { c in
+                    ["muse.ai", "meta.com", "facebook.com", "instagram.com"].contains { c.domain.contains($0) }
+                }
+                let daftar: [[String: Any]] = relevan.map { c in
+                    var o: [String: Any] = ["name": c.name, "value": c.value, "domain": c.domain,
+                        "path": c.path, "secure": c.isSecure, "httpOnly": c.isHTTPOnly]
+                    if let exp = c.expiresDate { o["expirationDate"] = exp.timeIntervalSince1970 }
+                    return o
+                }
+                hasil.append(["name": akun.nama, "email": akun.email, "cookies": daftar])
+                grup.leave()
+            }
+        }
+        grup.notify(queue: .main) {
+            do {
+                let plain = try JSONSerialization.data(withJSONObject: ["exportedFrom": "ios", "accounts": hasil])
+                let berkas = try SesiCrypto.enkripsi(plaintext: plain, password: password)
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("musesquad-sesi.musesession")
+                try berkas.write(to: url)
+                selesai(.success(url))
+            } catch { selesai(.failure(error)) }
+        }
+    }
+    static func impor(store: AppStore, berkas: Data, password: String, selesai: @escaping (Result<Int, Error>) -> Void) {
+        do {
+            let plain = try SesiCrypto.dekripsi(berkas: berkas, password: password)
+            guard let obj = try JSONSerialization.jsonObject(with: plain) as? [String: Any],
+                  let accounts = obj["accounts"] as? [[String: Any]] else {
+                throw NSError(domain: "Sesi", code: 4, userInfo: [NSLocalizedDescriptionKey: "Isi berkas sesi tidak valid"])
+            }
+            var jumlah = 0
+            for a in accounts {
+                let nama = (a["name"] as? String) ?? "Akun Pindahan"
+                let email = (a["email"] as? String) ?? ""
+                let akun = store.akunList.first(where: { $0.nama == nama }) ?? store.tambah(nama: nama, email: email)
+                let storeCookies = WKWebsiteDataStore(forIdentifier: akun.id).httpCookieStore
+                for c in (a["cookies"] as? [[String: Any]]) ?? [] {
+                    var props: [HTTPCookiePropertyKey: Any] = [
+                        .name: c["name"] as? String ?? "", .value: c["value"] as? String ?? "",
+                        .domain: c["domain"] as? String ?? "", .path: c["path"] as? String ?? "/"]
+                    if (c["secure"] as? Bool) == true { props[.secure] = "TRUE" }
+                    if let exp = c["expirationDate"] as? Double { props[.expires] = Date(timeIntervalSince1970: exp) }
+                    if let cookie = HTTPCookie(properties: props) { storeCookies.setCookie(cookie) }
+                }
+                jumlah += 1
+            }
+            selesai(.success(jumlah))
+        } catch { selesai(.failure(error)) }
+    }
+}
+
+struct LainnyaView: View {
+    @EnvironmentObject var store: AppStore
+    @EnvironmentObject var region: RegionOtomatis
+    @State private var password = ""
+    @State private var status = ""
+    @State private var bagikan: BerkasKirim?
+    @State private var pilihImpor = false
+    @State private var broadcast = ""
+    @State private var rantai = ""
+    @State private var skill = ""
+    @State private var pinBaru = ""
+    private let mesin = MesinTalk()
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                LatarElegan()
+                ScrollView {
+                    VStack(spacing: 14) {
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Region & Waktu").font(.headline).foregroundColor(.white)
+                            StripRegion()
+                            Text("Otomatis mengikuti jaringan dan perangkat HP ini. Berubah sendiri saat jaringan berubah.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Pindah Sesi").font(.headline).foregroundColor(.white)
+                            Text("Berkas .musesession terenkripsi kata sandi, kompatibel Windows dan Android. Berkas ini setara kunci akun — hapus sesudah dipindah.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                            SecureField("Kata sandi berkas", text: $password).textFieldStyle(.roundedBorder)
+                            HStack {
+                                Button("Ekspor Sesi") { ekspor() }.buttonStyle(.borderedProminent)
+                                Button("Impor Sesi") { pilihImpor = true }.buttonStyle(.bordered)
+                            }
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Broadcast").font(.headline).foregroundColor(.white)
+                            TextField("Pesan untuk semua akun", text: $broadcast, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
+                            Button("Kirim ke Semua Akun") { kirimSemua(prompt: broadcast, label: "Broadcast") }.buttonStyle(.borderedProminent)
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Rantai Tugas").font(.headline).foregroundColor(.white)
+                            Text("Satu langkah per baris. Tulis {{sebelumnya}} untuk meneruskan balasan langkah sebelumnya. Akun bergantian tiap langkah.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                            TextField("Langkah 1\nLangkah 2 {{sebelumnya}}", text: $rantai, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder)
+                            Button("Jalankan Rantai") { jalankanRantai() }.buttonStyle(.borderedProminent)
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Transfer Skill").font(.headline).foregroundColor(.white)
+                            TextField("Tempel teks skill di sini", text: $skill, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder)
+                            Button("Kirim Skill ke Semua Akun") {
+                                kirimSemua(prompt: "Simpan skill berikut sebagai instruksi tetapmu:\n\n" + skill, label: "Transfer Skill")
+                            }.buttonStyle(.borderedProminent)
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Cek Token").font(.headline).foregroundColor(.white)
+                            ForEach(store.akunList) { akun in
+                                HStack {
+                                    AvatarAkun(nama: akun.nama, ukuran: 32)
+                                    VStack(alignment: .leading) {
+                                        Text(akun.nama).foregroundColor(.white).font(.subheadline.bold())
+                                        Text(akun.tokenInfo.isEmpty ? "Belum dicek" : akun.tokenInfo)
+                                            .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(2)
+                                    }
+                                    Spacer()
+                                    Button("Cek") {
+                                        mesin.cekToken(akun: akun) { info in
+                                            DispatchQueue.main.async { store.setToken(akun, info) }
+                                        }
+                                    }.buttonStyle(.bordered)
+                                }
+                            }
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Tema").font(.headline).foregroundColor(.white)
+                            ForEach(Tema.allCases, id: \.self) { t in
+                                Button {
+                                    store.tema = t; store.simpan()
+                                } label: {
+                                    HStack {
+                                        Circle().fill(t.gradien).frame(width: 26, height: 26)
+                                        Text(t.rawValue).foregroundColor(.white)
+                                        Spacer()
+                                        if store.tema == t { Image(systemName: "checkmark").foregroundColor(.green) }
+                                    }
+                                }
+                            }
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Kunci Aplikasi").font(.headline).foregroundColor(.white)
+                            Toggle("PIN / Face ID saat dibuka", isOn: $store.pinAktif)
+                                .foregroundColor(.white)
+                                .onChange(of: store.pinAktif) { _ in store.simpan() }
+                            SecureField("PIN baru (angka)", text: $pinBaru).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+                            Button("Simpan PIN") {
+                                if pinBaru.count >= 4 {
+                                    UserDefaults.standard.set(pinBaru, forKey: "ms.pin")
+                                    store.pinAktif = true; store.simpan(); status = "PIN tersimpan"
+                                } else { status = "PIN minimal 4 angka" }
+                            }.buttonStyle(.bordered)
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Backup & Unduhan").font(.headline).foregroundColor(.white)
+                            Text("Backup daftar akun dan riwayat Talk terenkripsi kata sandi di atas. Unduhan dari sesi tersimpan di folder Unduhan aplikasi.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                            Button("Ekspor Backup") { eksporBackup() }.buttonStyle(.borderedProminent)
+                        } }
+                        if !status.isEmpty {
+                            Text(status).font(.subheadline).foregroundColor(.yellow)
+                        }
+                    }.padding()
+                }
+            }
+            .navigationTitle("Lainnya")
+            .sheet(item: $bagikan) { b in BagikanView(url: b.url) }
+            .fileImporter(isPresented: $pilihImpor, allowedContentTypes: [.data]) { hasil in
+                switch hasil {
+                case .success(let url):
+                    let akses = url.startAccessingSecurityScopedResource()
+                    defer { if akses { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url) {
+                        SesiTransfer.impor(store: store, berkas: data, password: password) { r in
+                            switch r {
+                            case .success(let n): status = "\(n) akun sesi berhasil dipindah"
+                            case .failure(let e): status = "Impor gagal: \(e.localizedDescription)"
+                            }
+                        }
+                    }
+                case .failure(let e): status = "Impor gagal: \(e.localizedDescription)"
+                }
+            }
+        }
+    }
+    func ekspor() {
+        guard password.count >= 4 else { status = "Isi kata sandi berkas dulu (min. 4)"; return }
+        SesiTransfer.ekspor(store: store, akunDipilih: store.akunList, password: password) { r in
+            switch r {
+            case .success(let url): bagikan = BerkasKirim(url: url); status = "Berkas sesi siap dibagikan"
+            case .failure(let e): status = "Ekspor gagal: \(e.localizedDescription)"
+            }
+        }
+    }
+    func eksporBackup() {
+        guard password.count >= 4 else { status = "Isi kata sandi berkas dulu (min. 4)"; return }
+        do {
+            let obj: [String: Any] = ["akun": store.akunList.map { ["nama": $0.nama, "email": $0.email] },
+                                      "pesan": store.pesan.map { ["pengirim": $0.pengirim, "teks": $0.teks] }]
+            let plain = try JSONSerialization.data(withJSONObject: obj)
+            let berkas = try SesiCrypto.enkripsi(plaintext: plain, password: password)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("musesquad-backup.musesession")
+            try berkas.write(to: url); bagikan = BerkasKirim(url: url)
+        } catch { status = "Backup gagal: \(error.localizedDescription)" }
+    }
+    func kirimSemua(prompt: String, label: String) {
+        guard !prompt.isEmpty, !store.akunList.isEmpty else { status = "Isi pesan dan pastikan ada akun"; return }
+        store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[\(label)] " + prompt, dariSaya: true))
+        kirimKe(store.akunList, prompt: prompt, indeks: 0)
+        status = "\(label) dikirim, balasan tampil di Talk"
+    }
+    func kirimKe(_ tujuan: [Akun], prompt: String, indeks: Int) {
+        if indeks >= tujuan.count { return }
+        let akun = tujuan[indeks]; let id = UUID()
+        store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim")); store.simpan()
+        mesin.kirim(akun: akun, prompt: prompt, progres: { s in
+            DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
+        }) { hasil in
+            DispatchQueue.main.async {
+                switch hasil {
+                case .success(let t): store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                case .failure(let e): store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                }
+                kirimKe(tujuan, prompt: prompt, indeks: indeks + 1)
+            }
+        }
+    }
+    func jalankanRantai() {
+        let langkah = rantai.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        guard !langkah.isEmpty, !store.akunList.isEmpty else { status = "Isi langkah dan pastikan ada akun"; return }
+        status = "Rantai berjalan, hasil tampil di Talk"
+        langkahRantai(langkah, indeks: 0, sebelumnya: "")
+    }
+    func langkahRantai(_ langkah: [String], indeks: Int, sebelumnya: String) {
+        if indeks >= langkah.count { status = "Rantai selesai"; return }
+        let akun = store.akunList[indeks % store.akunList.count]
+        let prompt = langkah[indeks].replacingOccurrences(of: "{{sebelumnya}}", with: sebelumnya)
+        let id = UUID()
+        store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[Rantai \(indeks + 1)] " + prompt, dariSaya: true))
+        store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim")); store.simpan()
+        mesin.kirim(akun: akun, prompt: prompt, progres: { s in
+            DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
+        }) { hasil in
+            DispatchQueue.main.async {
+                switch hasil {
+                case .success(let t):
+                    store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                    langkahRantai(langkah, indeks: indeks + 1, sebelumnya: t)
+                case .failure(let e):
+                    store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                    status = "Rantai berhenti di langkah \(indeks + 1)"
+                }
+            }
+        }
+    }
+}
