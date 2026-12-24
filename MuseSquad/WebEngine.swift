@@ -82,7 +82,7 @@ struct WebAkunView: UIViewRepresentable {
 final class MesinTalk: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var selesaiMuat: (() -> Void)?
-    func kirim(akun: Akun, prompt: String, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
+    func kirim(akun: Akun, prompt: String, batasDetik: Double = 150, stabilPerlu: Int = 3, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
         DispatchQueue.main.async {
             let wv = buatWebView(akun: akun)
             wv.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
@@ -95,7 +95,7 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             var sudah = false
             self.selesaiMuat = {
                 if sudah { return }; sudah = true
-                self.jalankan(wv: wv, prompt: prompt, progres: progres, selesai: selesai)
+                self.jalankan(wv: wv, prompt: prompt, batasDetik: batasDetik, stabilPerlu: stabilPerlu, progres: progres, selesai: selesai)
             }
             wv.load(URLRequest(url: AppStore.urlMuse))
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.selesaiMuat?() }
@@ -107,7 +107,7 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private func js(_ wv: WKWebView, _ kode: String, _ cb: @escaping (Any?) -> Void) {
         wv.evaluateJavaScript(kode) { hasil, _ in cb(hasil) }
     }
-    private func jalankan(wv: WKWebView, prompt: String, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
+    private func jalankan(wv: WKWebView, prompt: String, batasDetik: Double, stabilPerlu: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
         let promptJSON = (try? JSONSerialization.data(withJSONObject: [prompt])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
         let kode = """
         (function(){var p=\(promptJSON)[0];
@@ -136,16 +136,16 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                 return 'GAGAL';})()
                 """
                 self.js(wv, klik) { _ in
-                    self.tungguBalasan(wv: wv, prompt: prompt, percobaan: 0, terakhir: "", stabil: 0, progres: progres, selesai: selesai)
+                    self.tungguBalasan(wv: wv, prompt: prompt, percobaan: 0, maksPercobaan: max(10, Int(batasDetik / 2)), stabilPerlu: stabilPerlu, terakhir: "", stabil: 0, progres: progres, selesai: selesai)
                 }
             }
         }
     }
-    private func tungguBalasan(wv: WKWebView, prompt: String, percobaan: Int, terakhir: String, stabil: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
-        if percobaan > 60 {
+    private func tungguBalasan(wv: WKWebView, prompt: String, percobaan: Int, maksPercobaan: Int, stabilPerlu: Int, terakhir: String, stabil: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
+        if percobaan > maksPercobaan {
             bersihkan(wv)
             if terakhir.isEmpty {
-                selesai(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Balasan tidak terbaca dalam 2 menit"])))
+                selesai(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Tidak terbaca dalam batas waktu — coba lagi atau buka sesi akun"])))
             } else { selesai(.success(terakhir)) }
             return
         }
@@ -168,11 +168,11 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             let teks = (hasil as? String) ?? ""
             if !teks.isEmpty { progres(teks) }
             let stabilBaru = (!teks.isEmpty && teks == terakhir) ? stabil + 1 : 0
-            if stabilBaru >= 3 {
+            if stabilBaru >= stabilPerlu {
                 self.bersihkan(wv); selesai(.success(teks)); return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                self.tungguBalasan(wv: wv, prompt: prompt, percobaan: percobaan + 1,
+                self.tungguBalasan(wv: wv, prompt: prompt, percobaan: percobaan + 1, maksPercobaan: maksPercobaan, stabilPerlu: stabilPerlu,
                                    terakhir: teks.isEmpty ? terakhir : teks, stabil: stabilBaru,
                                    progres: progres, selesai: selesai)
             }
@@ -182,10 +182,23 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         DispatchQueue.main.async { wv.removeFromSuperview(); if self.webView === wv { self.webView = nil } }
     }
     func cekToken(akun: Akun, selesai: @escaping (String) -> Void) {
-        kirim(akun: akun, prompt: "Sebutkan sisa token dan batas mingguan saya saat ini secara singkat.", progres: { _ in }) { hasil in
+        var sudah = false
+        let tuntaskan: (String) -> Void = { teks in
+            DispatchQueue.main.async { if !sudah { sudah = true; selesai(teks) } }
+        }
+        // Batas jujur 90 detik: lewat itu status gagal jelas, bukan muter terus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+            tuntaskan("Tidak terbaca dalam 90 detik — coba lagi atau buka sesi akun untuk melihat Usage")
+        }
+        kirim(akun: akun,
+              prompt: "Sebutkan Usage saya saat ini format ringkas persis: Mingguan X% terpakai · sisa token Y · reset Z. Tanpa kalimat lain.",
+              batasDetik: 80, stabilPerlu: 2, progres: { _ in }) { hasil in
             switch hasil {
-            case .success(let t): selesai(String(t.prefix(300)))
-            case .failure: selesai("Tidak terbaca — buka sesi akun untuk melihat Usage")
+            case .success(let t):
+                let ringkas = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                tuntaskan(String(ringkas.prefix(160)))
+            case .failure:
+                tuntaskan("Tidak terbaca — buka sesi akun untuk melihat Usage")
             }
         }
     }

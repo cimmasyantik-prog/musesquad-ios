@@ -81,6 +81,7 @@ struct LainnyaView: View {
     @State private var rantai = ""
     @State private var skill = ""
     @State private var pinBaru = ""
+    @State private var cekTokenJalan: Set<UUID> = []
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -134,11 +135,26 @@ struct LainnyaView: View {
                                             .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(2)
                                     }
                                     Spacer()
-                                    Button("Cek") {
-                                        mesin.cekToken(akun: akun) { info in
-                                            DispatchQueue.main.async { store.setToken(akun, info) }
+                                    if cekTokenJalan.contains(akun.id) {
+                                        HStack(spacing: 6) {
+                                            ProgressView().tint(.white).scaleEffect(0.8)
+                                            Text("Mengecek…").font(.caption).foregroundColor(.white.opacity(0.7))
                                         }
-                                    }.buttonStyle(.bordered)
+                                    } else {
+                                        Button("Cek") {
+                                            cekTokenJalan.insert(akun.id)
+                                            status = "Mengecek token \(akun.nama)…"
+                                            mesin.cekToken(akun: akun) { info in
+                                                DispatchQueue.main.async {
+                                                    cekTokenJalan.remove(akun.id)
+                                                    store.setToken(akun, info)
+                                                    status = info.hasPrefix("Tidak terbaca")
+                                                        ? "Cek token \(akun.nama) gagal — bisa dicoba lagi"
+                                                        : "Cek token \(akun.nama) selesai"
+                                                }
+                                            }
+                                        }.buttonStyle(.bordered)
+                                    }
                                 }
                             }
                         } }
