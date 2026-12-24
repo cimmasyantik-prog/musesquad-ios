@@ -42,11 +42,102 @@ enum Tema: String, CaseIterable, Codable {
 final class RegionOtomatis: ObservableObject {
     @Published var negara: String = "Mendeteksi jaringan…"
     @Published var kodeNegara: String = ""
-    @Published var ip: String = ""
-    @Published var zonaWaktu: String = TimeZone.current.identifier
-    @Published var bahasa: String = Locale.current.identifier
+    @Published var zonaWaktu: String = ""
+    @Published var bahasa: String = ""
+    @Published var terdeteksi = false
     private let monitor = NWPathMonitor()
     private let antre = DispatchQueue(label: "region.monitor")
+    /// Negara jaringan -> (zona waktu ibu kota, bahasa setempat). Selaras, tidak dicampur perangkat.
+    static let peta: [String: (String, String)] = [
+        "NL": ("Europe/Amsterdam", "nl_NL"),
+        "ID": ("Asia/Jakarta", "id_ID"),
+        "US": ("America/New_York", "en_US"),
+        "SG": ("Asia/Singapore", "en_SG"),
+        "MY": ("Asia/Kuala_Lumpur", "ms_MY"),
+        "JP": ("Asia/Tokyo", "ja_JP"),
+        "KR": ("Asia/Seoul", "ko_KR"),
+        "CN": ("Asia/Shanghai", "zh_CN"),
+        "HK": ("Asia/Hong_Kong", "zh_HK"),
+        "TW": ("Asia/Taipei", "zh_TW"),
+        "GB": ("Europe/London", "en_GB"),
+        "DE": ("Europe/Berlin", "de_DE"),
+        "FR": ("Europe/Paris", "fr_FR"),
+        "ES": ("Europe/Madrid", "es_ES"),
+        "IT": ("Europe/Rome", "it_IT"),
+        "PT": ("Europe/Lisbon", "pt_PT"),
+        "BE": ("Europe/Brussels", "nl_BE"),
+        "CH": ("Europe/Zurich", "de_CH"),
+        "AT": ("Europe/Vienna", "de_AT"),
+        "SE": ("Europe/Stockholm", "sv_SE"),
+        "NO": ("Europe/Oslo", "nb_NO"),
+        "DK": ("Europe/Copenhagen", "da_DK"),
+        "FI": ("Europe/Helsinki", "fi_FI"),
+        "IE": ("Europe/Dublin", "en_IE"),
+        "PL": ("Europe/Warsaw", "pl_PL"),
+        "CZ": ("Europe/Prague", "cs_CZ"),
+        "HU": ("Europe/Budapest", "hu_HU"),
+        "GR": ("Europe/Athens", "el_GR"),
+        "TR": ("Europe/Istanbul", "tr_TR"),
+        "RU": ("Europe/Moscow", "ru_RU"),
+        "UA": ("Europe/Kyiv", "uk_UA"),
+        "RO": ("Europe/Bucharest", "ro_RO"),
+        "BG": ("Europe/Sofia", "bg_BG"),
+        "HR": ("Europe/Zagreb", "hr_HR"),
+        "SK": ("Europe/Bratislava", "sk_SK"),
+        "SI": ("Europe/Ljubljana", "sl_SI"),
+        "EE": ("Europe/Tallinn", "et_EE"),
+        "LV": ("Europe/Riga", "lv_LV"),
+        "LT": ("Europe/Vilnius", "lt_LT"),
+        "AU": ("Australia/Sydney", "en_AU"),
+        "NZ": ("Pacific/Auckland", "en_NZ"),
+        "CA": ("America/Toronto", "en_CA"),
+        "MX": ("America/Mexico_City", "es_MX"),
+        "BR": ("America/Sao_Paulo", "pt_BR"),
+        "AR": ("America/Argentina/Buenos_Aires", "es_AR"),
+        "CL": ("America/Santiago", "es_CL"),
+        "CO": ("America/Bogota", "es_CO"),
+        "PE": ("America/Lima", "es_PE"),
+        "IN": ("Asia/Kolkata", "hi_IN"),
+        "PK": ("Asia/Karachi", "ur_PK"),
+        "BD": ("Asia/Dhaka", "bn_BD"),
+        "TH": ("Asia/Bangkok", "th_TH"),
+        "VN": ("Asia/Ho_Chi_Minh", "vi_VN"),
+        "PH": ("Asia/Manila", "fil_PH"),
+        "MM": ("Asia/Yangon", "my_MM"),
+        "KH": ("Asia/Phnom_Penh", "km_KH"),
+        "LA": ("Asia/Vientiane", "lo_LA"),
+        "BN": ("Asia/Brunei", "ms_BN"),
+        "AE": ("Asia/Dubai", "ar_AE"),
+        "SA": ("Asia/Riyadh", "ar_SA"),
+        "QA": ("Asia/Qatar", "ar_QA"),
+        "KW": ("Asia/Kuwait", "ar_KW"),
+        "IL": ("Asia/Jerusalem", "he_IL"),
+        "EG": ("Africa/Cairo", "ar_EG"),
+        "ZA": ("Africa/Johannesburg", "en_ZA"),
+        "NG": ("Africa/Lagos", "en_NG"),
+        "KE": ("Africa/Nairobi", "en_KE"),
+        "MA": ("Africa/Casablanca", "ar_MA"),
+        "DZ": ("Africa/Algiers", "ar_DZ"),
+        "TN": ("Africa/Tunis", "ar_TN"),
+        "GH": ("Africa/Accra", "en_GH"),
+        "ET": ("Africa/Addis_Ababa", "am_ET"),
+        "IR": ("Asia/Tehran", "fa_IR"),
+        "IQ": ("Asia/Baghdad", "ar_IQ"),
+        "AF": ("Asia/Kabul", "fa_AF"),
+        "NP": ("Asia/Kathmandu", "ne_NP"),
+        "LK": ("Asia/Colombo", "si_LK"),
+        "KZ": ("Asia/Almaty", "kk_KZ"),
+        "UZ": ("Asia/Tashkent", "uz_UZ"),
+        "MN": ("Asia/Ulaanbaatar", "mn_MN"),
+        "IS": ("Atlantic/Reykjavik", "is_IS"),
+        "LU": ("Europe/Luxembourg", "fr_LU"),
+        "MT": ("Europe/Malta", "mt_MT"),
+        "CY": ("Asia/Nicosia", "el_CY")
+    ]
+    static func selaras(kode: String) -> (zona: String, bahasa: String)? {
+        guard let m = peta[kode.uppercased()] else { return nil }
+        return (m.0, m.1)
+    }
     init() {
         monitor.pathUpdateHandler = { [weak self] _ in
             DispatchQueue.main.async { self?.perbarui() }
@@ -55,22 +146,27 @@ final class RegionOtomatis: ObservableObject {
         perbarui()
     }
     func perbarui() {
-        zonaWaktu = TimeZone.current.identifier
-        bahasa = Locale.current.identifier
         guard let url = URL(string: "https://api.country.is/") else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 10
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             guard let data = data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let kode = obj["country"] as? String else { return }
+                  let kode = (obj["country"] as? String)?.uppercased() else { return }
             DispatchQueue.main.async {
-                self?.kodeNegara = kode
-                self?.ip = (obj["ip"] as? String) ?? ""
-                self?.negara = Locale.current.localizedString(forRegionCode: kode) ?? kode
-                self?.zonaWaktu = TimeZone.current.identifier
+                guard let self else { return }
+                self.kodeNegara = kode
+                self.negara = Locale(identifier: "id_ID").localizedString(forRegionCode: kode) ?? kode
+                if let m = Self.selaras(kode: kode) {
+                    self.zonaWaktu = m.zona; self.bahasa = m.bahasa
+                } else {
+                    // Negara di luar peta: jujur pakai perangkat, tetap satu paket berlabel.
+                    self.zonaWaktu = TimeZone.current.identifier; self.bahasa = Locale.current.identifier
+                }
+                self.terdeteksi = true
             }
         }.resume()
     }
-    var ringkas: String { "\(kodeNegara.isEmpty ? "" : kodeNegara + " · ")\(negara) · \(zonaWaktu)" }
+    var ringkas: String { "\(kodeNegara) \(negara) · \(zonaWaktu) · \(bahasa)" }
 }
 
 final class AppStore: ObservableObject {

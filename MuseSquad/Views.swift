@@ -39,9 +39,9 @@ struct StripRegion: View {
         HStack(spacing: 10) {
             Image(systemName: "globe").font(.system(size: 20)).foregroundColor(.green)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Jaringan: \(region.kodeNegara.isEmpty ? "" : region.kodeNegara + " · ")\(region.negara)")
+                Text("Region: \(region.kodeNegara.isEmpty ? "" : region.kodeNegara + " · ")\(region.negara)")
                     .font(.subheadline.weight(.semibold)).foregroundColor(.white).lineLimit(1)
-                Text("Perangkat: \(region.zonaWaktu) · \(region.bahasa)")
+                Text(region.terdeteksi ? "\(region.zonaWaktu) · \(region.bahasa)" : "Mengikuti jaringan HP…")
                     .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -136,7 +136,7 @@ struct SesiAkunView: View {
                 AvatarAkun(nama: akun.nama, ukuran: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(akun.nama).font(.system(size: 16, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                    Text("Jaringan \(region.kodeNegara) \(region.negara) · \(region.zonaWaktu)")
+                    Text("\(region.kodeNegara) \(region.negara) · \(region.zonaWaktu) · \(region.bahasa)")
                         .font(.system(size: 11)).foregroundColor(.white.opacity(0.6)).lineLimit(1)
                 }
                 Spacer(minLength: 4)
