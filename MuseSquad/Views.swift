@@ -153,6 +153,30 @@ struct SesiAkunView: View {
             .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5) }
             WebAkunView(sesi: sesi)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    if !sesi.statusUnduhan.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: sesi.statusUnduhan.hasPrefix("Gagal") ? "xmark.circle.fill" : "arrow.down.circle.fill")
+                                .foregroundColor(sesi.statusUnduhan.hasPrefix("Gagal") ? .red : .green)
+                            Text(sesi.statusUnduhan).font(.footnote).foregroundColor(.white).lineLimit(2)
+                            Spacer(minLength: 4)
+                            if sesi.berkasUnduhan != nil && sesi.statusUnduhan.hasPrefix("Unduhan selesai") {
+                                Button("Buka/Bagikan") { sesi.tampilBagikan = true }
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            Button { sesi.statusUnduhan = "" } label: {
+                                Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(.white.opacity(0.7))
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.black.opacity(0.82))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 12).padding(.bottom, 10)
+                    }
+                }
+                .sheet(isPresented: $sesi.tampilBagikan) {
+                    if let b = sesi.berkasUnduhan { BagikanView(url: b) }
+                }
         }
         .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
