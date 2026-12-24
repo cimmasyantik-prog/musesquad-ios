@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import Network
 import LocalAuthentication
@@ -47,6 +48,7 @@ final class RegionOtomatis: ObservableObject {
     @Published var terdeteksi = false
     private let monitor = NWPathMonitor()
     private let antre = DispatchQueue(label: "region.monitor")
+    private var pewaktu: Timer?
     /// Negara jaringan -> (zona waktu ibu kota, bahasa setempat). Selaras, tidak dicampur perangkat.
     static let peta: [String: (String, String)] = [
         "NL": ("Europe/Amsterdam", "nl_NL"),
@@ -144,6 +146,11 @@ final class RegionOtomatis: ObservableObject {
         }
         monitor.start(queue: antre)
         perbarui()
+        // VPN HP ganti negara tidak selalu memicu NWPathMonitor: periksa IP keluar berkala.
+        pewaktu = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.perbarui() }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.perbarui()
+        }
     }
     func perbarui() {
         guard let url = URL(string: "https://api.country.is/") else { return }

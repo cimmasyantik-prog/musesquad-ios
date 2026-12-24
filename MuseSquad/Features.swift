@@ -91,7 +91,7 @@ struct LainnyaView: View {
                         Kartu { VStack(alignment: .leading, spacing: 10) {
                             Text("Region & Waktu").font(.headline).foregroundColor(.white)
                             StripRegion()
-                            Text("Negara, zona waktu, dan bahasa selaras mengikuti jaringan HP ini. Berubah sendiri saat jaringan berubah.")
+                            Text("Negara, zona waktu, dan bahasa selaras mengikuti IP keluar jaringan HP ini, termasuk VPN HP sendiri. Berubah otomatis tanpa restart saat VPN/jaringan ganti negara.")
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
                         } }
                         Kartu { VStack(alignment: .leading, spacing: 10) {
