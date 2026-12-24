@@ -18,16 +18,16 @@ struct LatarElegan: View {
 struct Kartu<Isi: View>: View {
     @ViewBuilder var isi: Isi
     var body: some View {
-        isi.padding(16)
+        isi.padding(14)
             .background(Color.white.opacity(0.07))
-            .clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.10)))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10)))
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }
 }
 struct AvatarAkun: View {
     @EnvironmentObject var store: AppStore
-    let nama: String; var ukuran: CGFloat = 48
+    let nama: String; var ukuran: CGFloat = 44
     var body: some View {
         Circle().fill(store.tema.gradien).frame(width: ukuran, height: ukuran)
             .overlay(Text(String(nama.prefix(1)).uppercased()).font(.system(size: ukuran * 0.42, weight: .bold)).foregroundColor(.white))
@@ -36,15 +36,19 @@ struct AvatarAkun: View {
 struct StripRegion: View {
     @EnvironmentObject var region: RegionOtomatis
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "globe.asia.australia.fill").foregroundColor(.green)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Region otomatis · \(region.negara)").font(.subheadline.bold()).foregroundColor(.white)
-                Text("\(region.zonaWaktu) · \(region.bahasa)\(region.ip.isEmpty ? "" : " · IP \(region.ip)")")
-                    .font(.caption).foregroundColor(.white.opacity(0.65))
+        HStack(spacing: 10) {
+            Image(systemName: "globe").font(.system(size: 20)).foregroundColor(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Jaringan: \(region.kodeNegara.isEmpty ? "" : region.kodeNegara + " · ")\(region.negara)")
+                    .font(.subheadline.weight(.semibold)).foregroundColor(.white).lineLimit(1)
+                Text("Perangkat: \(region.zonaWaktu) · \(region.bahasa)")
+                    .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(1)
             }
-            Spacer()
-            Button { region.perbarui() } label: { Image(systemName: "arrow.clockwise").foregroundColor(.white) }
+            Spacer(minLength: 4)
+            Button { region.perbarui() } label: {
+                Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundColor(.white.opacity(0.8))
+                    .frame(width: 32, height: 32).background(Color.white.opacity(0.08)).clipShape(Circle())
+            }
         }
     }
 }
@@ -59,7 +63,7 @@ struct AkunView: View {
             ZStack {
                 LatarElegan()
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 12) {
                         Kartu { StripRegion() }
                         if store.akunList.isEmpty {
                             Kartu {
@@ -97,6 +101,7 @@ struct AkunView: View {
                 }
             }
             .navigationTitle("MuseSquad")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 Button { tambah = true } label: { Image(systemName: "plus.circle.fill").font(.title3) }
             }
@@ -117,25 +122,38 @@ struct AkunView: View {
 struct SesiAkunView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var region: RegionOtomatis
+    @Environment(\.dismiss) private var tutup
     let akun: Akun
     @StateObject private var sesi: SesiWeb
     init(akun: Akun) { self.akun = akun; _sesi = StateObject(wrappedValue: SesiWeb(akun)) }
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Circle().fill(Color.green).frame(width: 9, height: 9)
-                Text("\(region.kodeNegara) \(region.negara) · \(region.zonaWaktu)")
-                    .font(.caption.bold()).foregroundColor(.white).lineLimit(1)
-                Spacer()
-                if sesi.memuat { ProgressView().tint(.white) }
-                Button { sesi.webView?.reload() } label: { Image(systemName: "arrow.clockwise").foregroundColor(.white) }
+            HStack(spacing: 10) {
+                Button { tutup() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
+                        .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+                }
+                AvatarAkun(nama: akun.nama, ukuran: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(akun.nama).font(.system(size: 16, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                    Text("Jaringan \(region.kodeNegara) \(region.negara) · \(region.zonaWaktu)")
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.6)).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if sesi.memuat { ProgressView().tint(.white).scaleEffect(0.8) }
+                Button { sesi.webView?.reload() } label: {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundColor(.white.opacity(0.85))
+                        .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+                }
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(Color(red: 0.07, green: 0.07, blue: 0.13))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color(red: 0.06, green: 0.06, blue: 0.11))
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5) }
             WebAkunView(sesi: sesi)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .navigationTitle(akun.nama)
-        .navigationBarTitleDisplayMode(.inline)
+        .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear { store.tandaiDibuka(akun); region.perbarui() }
     }
 }
@@ -174,6 +192,7 @@ struct TalkView: View {
                 }
             }
             .navigationTitle("Talk / Grup")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
     @ViewBuilder func gelembung(_ p: PesanTalk) -> some View {

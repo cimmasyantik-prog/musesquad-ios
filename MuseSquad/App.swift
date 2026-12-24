@@ -1,10 +1,32 @@
 import SwiftUI
 import LocalAuthentication
+import UIKit
 
 @main
 struct MuseSquadApp: App {
     @StateObject private var store = AppStore()
     @StateObject private var region = RegionOtomatis()
+    init() {
+        let tampilan = UITabBarAppearance()
+        tampilan.configureWithOpaqueBackground()
+        tampilan.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.11, alpha: 1)
+        tampilan.shadowColor = UIColor.white.withAlphaComponent(0.08)
+        for item in [tampilan.stackedLayoutAppearance, tampilan.inlineLayoutAppearance, tampilan.compactInlineLayoutAppearance] {
+            item.normal.iconColor = UIColor.white.withAlphaComponent(0.55)
+            item.normal.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.55), .font: UIFont.systemFont(ofSize: 10, weight: .medium)]
+            item.selected.iconColor = UIColor(red: 0.62, green: 0.52, blue: 1.0, alpha: 1)
+            item.selected.titleTextAttributes = [.foregroundColor: UIColor(red: 0.62, green: 0.52, blue: 1.0, alpha: 1), .font: UIFont.systemFont(ofSize: 10, weight: .semibold)]
+        }
+        UITabBar.appearance().standardAppearance = tampilan
+        UITabBar.appearance().scrollEdgeAppearance = tampilan
+        let nav = UINavigationBarAppearance()
+        nav.configureWithTransparentBackground()
+        nav.titleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 17, weight: .semibold)]
+        nav.largeTitleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 28, weight: .bold)]
+        UINavigationBar.appearance().standardAppearance = nav
+        UINavigationBar.appearance().scrollEdgeAppearance = nav
+        UINavigationBar.appearance().compactAppearance = nav
+    }
     var body: some Scene {
         WindowGroup {
             if store.terkunci {

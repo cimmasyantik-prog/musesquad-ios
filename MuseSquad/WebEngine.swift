@@ -5,7 +5,28 @@ func buatWebView(akun: Akun) -> WKWebView {
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = WKWebsiteDataStore(forIdentifier: akun.id)
     cfg.allowsInlineMediaPlayback = true
+    let sembunyiBanner = WKUserScript(source: """
+    (function(){function bersihkan(){
+      document.querySelectorAll('a[href*="apps.apple.com"],a[href*="play.google.com"]').forEach(function(a){
+        var el=a; for(var i=0;i<5&&el.parentElement;i++){ el=el.parentElement;
+          if(el.getBoundingClientRect().height>0&&el.getBoundingClientRect().height<140){ el.style.display='none'; break; } }
+      });
+      document.querySelectorAll('div,section,aside').forEach(function(el){
+        var t=(el.innerText||'').trim();
+        if(t.length<90&&/(Dapatkan di App|Get it on|Open in the app|Buka di aplikasi|Unduh aplikasi)/i.test(t)
+           &&el.getBoundingClientRect().height<140){ el.style.display='none'; }
+      });
+    }
+    bersihkan();
+    new MutationObserver(bersihkan).observe(document.documentElement,{childList:true,subtree:true});
+    setTimeout(bersihkan,800); setTimeout(bersihkan,2500);})();
+    """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+    cfg.userContentController.addUserScript(sembunyiBanner)
     let wv = WKWebView(frame: .zero, configuration: cfg)
+    wv.isOpaque = true
+    wv.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.11, alpha: 1)
+    wv.scrollView.backgroundColor = wv.backgroundColor
+    wv.scrollView.contentInsetAdjustmentBehavior = .never
     wv.allowsBackForwardNavigationGestures = true
     return wv
 }

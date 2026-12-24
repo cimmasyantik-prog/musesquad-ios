@@ -87,7 +87,7 @@ struct LainnyaView: View {
             ZStack {
                 LatarElegan()
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 12) {
                         Kartu { VStack(alignment: .leading, spacing: 10) {
                             Text("Region & Waktu").font(.headline).foregroundColor(.white)
                             StripRegion()
@@ -183,6 +183,7 @@ struct LainnyaView: View {
                 }
             }
             .navigationTitle("Lainnya")
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $bagikan) { b in BagikanView(url: b.url) }
             .fileImporter(isPresented: $pilihImpor, allowedContentTypes: [.data]) { hasil in
                 switch hasil {
