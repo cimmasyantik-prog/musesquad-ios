@@ -14,6 +14,30 @@ targets:
           - "**/Info.plist"
     info:
       path: MuseSquad/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: id
+        CFBundleDisplayName: MuseSquad
+        CFBundleShortVersionString: "1.0.1"
+        CFBundleVersion: "2"
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        NSFaceIDUsageDescription: Face ID untuk membuka kunci MuseSquad
+        NSCameraUsageDescription: Kamera untuk lampiran di sesi Muse
+        NSMicrophoneUsageDescription: Mikrofon untuk suara di sesi Muse
+        NSPhotoLibraryUsageDescription: Foto untuk lampiran di sesi Muse
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cimma.musesquad
