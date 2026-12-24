@@ -82,6 +82,10 @@ struct LainnyaView: View {
     @State private var skill = ""
     @State private var pinBaru = ""
     @State private var cekTokenJalan: Set<UUID> = []
+    @State private var infoPembaruan = ""
+    @State private var urlPembaruan = ""
+    @State private var versiPembaruan = ""
+    @State private var cekPembaruanJalan = false
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -188,6 +192,23 @@ struct LainnyaView: View {
                             }.buttonStyle(.bordered)
                         } }
                         Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Pembaruan").font(.headline).foregroundColor(.white)
+                            Text("Versi terpasang: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                            if !infoPembaruan.isEmpty {
+                                Text(infoPembaruan).font(.caption).foregroundColor(.white.opacity(0.85))
+                            }
+                            HStack {
+                                Button(cekPembaruanJalan ? "Mengecek…" : "Cek Pembaruan") { cekPembaruan() }
+                                    .buttonStyle(.borderedProminent).disabled(cekPembaruanJalan)
+                                if !urlPembaruan.isEmpty {
+                                    Button("Unduh .ipa") { unduhPembaruan() }.buttonStyle(.bordered)
+                                }
+                            }
+                            Text("Apple tidak mengizinkan aplikasi sideload memasang dirinya sendiri. Sesudah .ipa terunduh, ketuk Bagikan lalu pasang menimpa lewat Sideloadly/AltStore di laptop — akun dan data aman.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
                             Text("Backup & Unduhan").font(.headline).foregroundColor(.white)
                             Text("Backup daftar akun dan riwayat Talk terenkripsi kata sandi di atas. Unduhan dari sesi tersimpan di folder Unduhan aplikasi.")
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
@@ -221,6 +242,51 @@ struct LainnyaView: View {
                 }
             }
         }
+    }
+    func cekPembaruan() {
+        cekPembaruanJalan = true; infoPembaruan = "Mengecek versi terbaru…"
+        let url = URL(string: "https://raw.githubusercontent.com/cimmasyantik-prog/musesquad-ios/main/version-ios.json")!
+        URLSession.shared.dataTask(with: url) { data, _, err in
+            DispatchQueue.main.async {
+                cekPembaruanJalan = false
+                guard let data = data, err == nil,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let versi = obj["version"] as? String else {
+                    infoPembaruan = "Gagal mengecek: \(err?.localizedDescription ?? "manifest tidak terbaca")"; return
+                }
+                let catatan = (obj["notes"] as? String) ?? ""
+                let terpasang = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+                if versi.compare(terpasang, options: .numeric) == .orderedDescending {
+                    versiPembaruan = versi
+                    urlPembaruan = (obj["ipaUrl"] as? String) ?? ""
+                    infoPembaruan = "Versi baru \(versi) tersedia. \(catatan)"
+                } else {
+                    urlPembaruan = ""
+                    infoPembaruan = "Sudah versi terbaru (\(terpasang))."
+                }
+            }
+        }.resume()
+    }
+    func unduhPembaruan() {
+        guard let url = URL(string: urlPembaruan) else { infoPembaruan = "Tautan .ipa belum tersedia di manifest"; return }
+        infoPembaruan = "Mengunduh MuseSquad v\(versiPembaruan)…"
+        URLSession.shared.downloadTask(with: url) { tmp, _, err in
+            DispatchQueue.main.async {
+                guard let tmp = tmp, err == nil else {
+                    infoPembaruan = "Gagal mengunduh pembaruan: \(err?.localizedDescription ?? "tidak diketahui")"; return
+                }
+                let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("Unduhan", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let tujuan = dir.appendingPathComponent("MuseSquad-v\(versiPembaruan)-unsigned.ipa")
+                try? FileManager.default.removeItem(at: tujuan)
+                do {
+                    try FileManager.default.moveItem(at: tmp, to: tujuan)
+                    infoPembaruan = "Terunduh: \(tujuan.lastPathComponent). Ketuk Bagikan, kirim ke laptop, pasang menimpa lewat Sideloadly/AltStore."
+                    bagikan = BerkasKirim(url: tujuan)
+                } catch { infoPembaruan = "Gagal menyimpan pembaruan: \(error.localizedDescription)" }
+            }
+        }.resume()
     }
     func ekspor() {
         tutupKeyboard()
