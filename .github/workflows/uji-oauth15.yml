@@ -55,9 +55,10 @@ jobs:
             xcrun simctl launch booted com.cimma.musesquad -ujiOAuth "$MODE"
             if [ "$MODE" = "akun-asli" ]; then sleep 150;
             elif [ "$MODE" = "notifikasi" ]; then
-              sleep 10
+              sleep 14
               xcrun simctl launch booted com.apple.Preferences || true
-              sleep 8
+              sleep 14
+            elif [ "$MODE" = "unggahan" ]; then sleep 20;
             else sleep 18; fi
             xcrun simctl io booted screenshot "hasil-uji/uji-$MODE.png"
             echo "screenshot $MODE selesai"
