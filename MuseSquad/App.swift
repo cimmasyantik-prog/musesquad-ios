@@ -175,6 +175,10 @@ struct UjiOAuthView: View {
                     wv.stopLoading()
                     wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Halaman connect</h1><script>var p=window.open('about:blank','_blank');setTimeout(function(){if(p){p.location='\(Self.urlGoogle.absoluteString)'}else{document.body.innerHTML+='<p>POPUP NULL</p>'}},800)</script></body></html>",
                                       baseURL: URL(string: "https://muse.ai/"))
+                case "akun-asli":
+                    // Login akun uji muse14 (OTP dari inbox tmail, tidak
+                    // dicetak) lalu ketuk kartu Hubungkan Gmail asli.
+                    UjiAkunAsli.jalankan(wv)
                 case "connect-asli":
                     wv.load(URLRequest(url: URL(string: "https://muse.ai/")!))
                 case "popup":
@@ -187,5 +191,86 @@ struct UjiOAuthView: View {
                 CatatUji.tulis("uji navigasi dipicu mode=\(mode)")
             }
         }
+    }
+}
+
+/// Otomasi uji akun asli di simulator: login muse14@kosanta.web.id
+/// (OTP dibaca dari inbox tmail, TIDAK pernah dicatat), lalu ketuk
+/// elemen Gmail/Hubungkan di halaman Muse asli dan catat navigasinya.
+enum UjiAkunAsli {
+    static func jalankan(_ wv: WKWebView) {
+        let mulai = Date().timeIntervalSince1970
+        CatatUji.tulis("akun-asli mulai")
+        func js(_ kode: String, _ selesai: ((Any?) -> Void)? = nil) {
+            wv.evaluateJavaScript(kode) { hasil, _ in selesai?(hasil) }
+        }
+        // 1) Isi email + Lanjut (React native setter).
+        js("""
+        (function(){var i=document.querySelector('input[type=email],input[placeholder*=mail i],input[placeholder*=ponsel i],input[type=text]');
+        if(!i)return 'input-tidak-ada';
+        var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
+        set.call(i,'muse14@kosanta.web.id');
+        i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));
+        var b=[...document.querySelectorAll('button')].find(x=>/lanjut|continue/i.test(x.innerText));
+        if(b){b.click();return 'email-terkirim'} return 'tombol-tidak-ada'})()
+        """) { CatatUji.tulis("akun-asli email: \($0 ?? "-")") }
+        // 2) Poll inbox tmail untuk OTP terbaru sesudah mulai.
+        func poll(_ sisa: Int) {
+            guard sisa > 0 else { CatatUji.tulis("akun-asli OTP tidak datang"); return }
+            let url = URL(string: "https://tmail.kosanta.web.id/api/mailbox/muse14%40kosanta.web.id/api/inbox")!
+            URLSession.shared.dataTask(with: url) { data, _, _ in
+                var kode: String?
+                if let data, let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                    let baru = arr.filter { (($0["time"] as? NSNumber)?.doubleValue ?? 0) > mulai - 5 }
+                        .sorted { (($0["time"] as? NSNumber)?.doubleValue ?? 0) > (($1["time"] as? NSNumber)?.doubleValue ?? 0) }
+                    for m in baru {
+                        if let c = m["code"] as? String, c.count >= 4 { kode = c; break }
+                        if let b = m["body"] as? String,
+                           let r = b.range(of: "\\b\\d{6}\\b", options: .regularExpression) {
+                            kode = String(b[r]); break
+                        }
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let kode else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { poll(sisa - 1) }
+                        return
+                    }
+                    CatatUji.tulis("akun-asli OTP diterima (tidak dicetak)")
+                    // 3) Isi OTP: kotak per digit atau satu kolom.
+                    js("""
+                    (function(){var kode='\(kode)';
+                    var inputs=[...document.querySelectorAll('input')].filter(i=>i.offsetParent!==null);
+                    var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
+                    if(inputs.length>=kode.length && inputs.every(i=>(i.maxLength||99)<=2)){
+                      inputs.slice(0,kode.length).forEach((i,idx)=>{set.call(i,kode[idx]);
+                        i.dispatchEvent(new Event('input',{bubbles:true}));});
+                    } else if(inputs.length){
+                      set.call(inputs[0],kode);
+                      inputs[0].dispatchEvent(new Event('input',{bubbles:true}));
+                    } else return 'otp-input-tidak-ada';
+                    var b=[...document.querySelectorAll('button')].find(x=>/verifikasi|lanjut|masuk|verify|continue/i.test(x.innerText));
+                    if(b)b.click();
+                    return 'otp-terisi inputs='+inputs.length})()
+                    """) { CatatUji.tulis("akun-asli otp: \($0 ?? "-")") }
+                    // 4) Tunggu masuk, catat halaman, ketuk Gmail/Hubungkan.
+                    for jeda in [12.0, 25.0, 40.0] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + jeda) {
+                            js("(document.body?document.body.innerText:'').slice(0,300).replace(/\\s+/g,' ')") {
+                                CatatUji.tulis("akun-asli halaman: \(String(describing: $0 ?? "-").prefix(220))")
+                            }
+                            js("""
+                            (function(){var els=[...document.querySelectorAll('button,a,[role=button],div')];
+                            var g=els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
+                                  els.find(e=>/hubungkan.*gmail|gmail/i.test(e.innerText||'') && (e.innerText||'').length<120);
+                            if(g){g.click();return 'klik-gmail: '+(g.innerText||'').slice(0,80)}
+                            return 'gmail-tidak-ditemukan'})()
+                            """) { CatatUji.tulis("akun-asli \($0 ?? "-")") }
+                        }
+                    }
+                }
+            }.resume()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { poll(24) }
     }
 }

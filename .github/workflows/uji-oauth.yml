@@ -47,7 +47,7 @@ jobs:
             xcrun simctl terminate booted com.cimma.musesquad || true
             sleep 2
             xcrun simctl launch booted com.cimma.musesquad -ujiOAuth "$MODE"
-            sleep 18
+            if [ "$MODE" = "akun-asli" ]; then sleep 110; else sleep 18; fi
             xcrun simctl io booted screenshot "hasil-uji/uji-$MODE.png"
             echo "screenshot $MODE selesai"
           done
