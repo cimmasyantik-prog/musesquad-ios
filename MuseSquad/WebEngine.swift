@@ -627,7 +627,8 @@ struct WebAkunView: UIViewRepresentable {
             }
             // about:blank di frame utama jangan menimpa sesi jadi putih:
             // popup connect ditangani webview anak di createWebView.
-            if a.targetFrame?.isMainFrame == true, a.request.url?.absoluteString == "about:blank" {
+            if a.targetFrame?.isMainFrame == true, a.request.url?.absoluteString == "about:blank",
+               a.navigationType == .linkActivated {
                 catatNav("about:blank utama ditahan")
                 decisionHandler(.cancel); return
             }
@@ -698,7 +699,9 @@ struct WebAkunView: UIViewRepresentable {
             pengamatRegion = NotificationCenter.default.addObserver(
                 forName: RegionOtomatis.namaBerubah, object: nil, queue: .main) { [weak self] _ in
                 guard let self, let wv = self.sesi.webView,
-                      self.sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci else { return }
+                      self.sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci,
+                      wv.url?.scheme?.hasPrefix("http") == true,
+                      !(wv.url?.path.lowercased().contains("connect") ?? false) else { return }
                 pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
                 self.sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
                 wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))
