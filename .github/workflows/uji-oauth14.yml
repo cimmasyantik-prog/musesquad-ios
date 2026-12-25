@@ -1,0 +1,73 @@
+name: Uji OAuth macos14
+on:
+  workflow_dispatch:
+    inputs:
+      modes:
+        default: 'langsung redirect popup'
+jobs:
+  uji:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pilih Xcode 16
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$LATEST_XCODE" ]; then sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"; fi
+          xcodebuild -version
+      - name: XcodeGen + build simulator
+        run: |
+          brew install xcodegen && xcodegen generate
+          xcodebuild -project MuseSquad.xcodeproj -scheme MuseSquad -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
+      - name: Boot simulator + pasang + uji 3 mode
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -E 'iPhone 1[567]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          APP=$(find build-sim -name 'MuseSquad.app' -path '*iphonesimulator*' | head -1)
+          echo "APP=$APP"
+          xcrun simctl install booted "$APP"
+          mkdir -p hasil-uji
+          cat > /tmp/redirect.py <<'PYEOF'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          TUJUAN = "https://accounts.google.com/o/oauth2/v2/auth?client_id=uji.apps.googleusercontent.com&redirect_uri=https://muse.ai/callback&response_type=code&scope=https://www.googleapis.com/auth/gmail.readonly&state=uji"
+          class H(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  n = int(self.headers.get('Content-Length') or 0)
+                  self.rfile.read(n)
+                  print('POST', self.path, n, flush=True)
+                  self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
+              def do_GET(self):
+                  self.send_response(302)
+                  self.send_header("Location", TUJUAN)
+                  self.end_headers()
+              def log_message(self, *a): pass
+          HTTPServer(("127.0.0.1", 8765), H).serve_forever()
+          PYEOF
+          python3 /tmp/redirect.py &
+          sleep 1
+          xcrun simctl privacy booted grant notifications com.cimma.musesquad || echo "grant notifications tidak didukung simctl ini"
+          for MODE in ${{ inputs.modes }}; do
+            xcrun simctl terminate booted com.cimma.musesquad || true
+            sleep 2
+            xcrun simctl launch booted com.cimma.musesquad -ujiOAuth "$MODE"
+            if [ "$MODE" = "akun-asli" ]; then sleep 150;
+            elif [ "$MODE" = "notifikasi" ]; then
+              sleep 14
+              xcrun simctl launch booted com.apple.Preferences || true
+              sleep 14
+            elif [ "$MODE" = "unggahan" ]; then sleep 20;
+            else sleep 18; fi
+            xcrun simctl io booted screenshot "hasil-uji/uji-$MODE.png"
+            echo "screenshot $MODE selesai"
+          done
+          CONTAINER=$(xcrun simctl get_app_container booted com.cimma.musesquad data)
+          cp "$CONTAINER/Documents/uji-oauth.log" hasil-uji/uji-oauth.log || echo "log tidak ada" > hasil-uji/uji-oauth.log
+          cat hasil-uji/uji-oauth.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hasil-uji-oauth
+          path: hasil-uji
+          if-no-files-found: error
