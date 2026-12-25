@@ -317,6 +317,7 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = WKWebsiteDataStore(forIdentifier: akun.id)
     cfg.allowsInlineMediaPlayback = true
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
     if let h = handlerUnduhan {
         cfg.userContentController.add(h, name: "unduhan")
         cfg.userContentController.add(h, name: "gambar")
@@ -354,7 +355,9 @@ final class SesiWeb: ObservableObject {
             forName: RegionOtomatis.namaBerubah, object: nil, queue: .main) { _ in
             for sesi in cache.values {
                 guard let wv = sesi.webView,
-                      sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci else { continue }
+                      sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci,
+                      (wv.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") || wv.url == nil,
+                      !(wv.url?.path.lowercased().contains("connect") ?? false) else { continue }
                 pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
                 sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
                 wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))

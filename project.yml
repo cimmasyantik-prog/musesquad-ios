@@ -25,6 +25,8 @@ targets:
           - CFBundleURLName: com.cimma.musesquad.auth
             CFBundleURLSchemes: [musesquad]
         ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         LSRequiresIPhoneOS: true
         NSFaceIDUsageDescription: Face ID untuk membuka kunci MuseSquad
         NSCameraUsageDescription: Kamera untuk lampiran di sesi Muse

@@ -27,6 +27,19 @@ jobs:
           echo "APP=$APP"
           xcrun simctl install booted "$APP"
           mkdir -p hasil-uji
+          cat > /tmp/redirect.py <<'PYEOF'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          TUJUAN = "https://accounts.google.com/o/oauth2/v2/auth?client_id=uji.apps.googleusercontent.com&redirect_uri=https://muse.ai/callback&response_type=code&scope=https://www.googleapis.com/auth/gmail.readonly&state=uji"
+          class H(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(302)
+                  self.send_header("Location", TUJUAN)
+                  self.end_headers()
+              def log_message(self, *a): pass
+          HTTPServer(("127.0.0.1", 8765), H).serve_forever()
+          PYEOF
+          python3 /tmp/redirect.py &
+          sleep 1
           for MODE in langsung redirect popup; do
             xcrun simctl terminate booted com.cimma.musesquad || true
             sleep 2

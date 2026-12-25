@@ -162,12 +162,13 @@ struct UjiOAuthView: View {
         }
         .onAppear {
             CatatUji.tulis("uji mulai mode=\(mode)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                 guard let wv = sesi.webView else { CatatUji.tulis("webview nil"); return }
                 switch mode {
                 case "redirect":
-                    let tujuan = Self.urlGoogle.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-                    wv.load(URLRequest(url: URL(string: "https://httpbin.org/redirect-to?url=\(tujuan)")!))
+                    // Server lokal runner membalas 302 ke Google, meniru
+                    // redirect server muse.ai -> accounts.google.com.
+                    wv.load(URLRequest(url: URL(string: "http://127.0.0.1:8765/redirect")!))
                 case "popup":
                     wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Halaman connect contoh</h1><script>setTimeout(function(){window.open('\(Self.urlGoogle.absoluteString)','_blank')},800)</script></body></html>",
                                       baseURL: URL(string: "https://muse.ai"))
