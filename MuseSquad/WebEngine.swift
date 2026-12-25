@@ -326,6 +326,13 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
     }
     pasangSemuaSkrip(cfg.userContentController, adaHandler: handlerUnduhan != nil)
     let wv = WKWebView(frame: .zero, configuration: cfg)
+    // UA Safari penuh: tanpa token Safari/ Google menolak OAuth di
+    // WKWebView (disallowed_useragent -> putih). Dengan ini alur
+    // konektor tetap di popup data store sesi akun ini, jadi cookie
+    // sesi Muse, state OAuth, dan postMessage ke opener tidak hilang
+    // seperti saat dilempar ke lembar ephemeral (v1.0.13: Google
+    // selesai tapi MuseSquad tetap belum terhubung).
+    wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     wv.isOpaque = true
     wv.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.11, alpha: 1)
     wv.scrollView.backgroundColor = wv.backgroundColor
@@ -472,6 +479,12 @@ struct WebAkunView: UIViewRepresentable {
         // tidak dibagi ke Safari/akun lain — tiap akun mulai bersih dan
         // koneksi tersimpan di akun Muse pemilik sesi ini di server.
         private var sesiAuth: ASWebAuthenticationSession?
+        /// URL konektor Muse asal (sebelum redirect ke Google), untuk
+        /// fallback lembar aman: alur utuh diulang di dalam lembar itu
+        /// (login Muse + Google satu cookie jar) supaya callback/state
+        /// konsisten, bukan cuma URL Google tanpa sesi Muse.
+        private var urlConnectTerakhir: URL?
+        private var fallbackSudah = false
         private var popupWebViews: [WKWebView] = []
         func tutupPopup(_ w: WKWebView) {
             guard popupWebViews.contains(where: { $0 === w }) else { return }
@@ -516,7 +529,14 @@ struct WebAkunView: UIViewRepresentable {
                 // Redirect akhir OAuth muse.ai terjadi di dalam lembar ini;
                 // pengguna menutupnya sesudah halaman Muse tampil, atau
                 // membatalkan. Dua-duanya: muat ulang sesi asal.
-                self.sesi.webView?.load(permintaanRegion(AppStore.urlMuse))
+                // Muat ulang halaman sesi asal (bukan beranda) berulang
+                // supaya status konektor terbaca sesudah callback.
+                if let wv = self.sesi.webView {
+                    wv.reload()
+                    for jeda in [2.0, 5.0, 10.0] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { wv.reload() }
+                    }
+                }
                 if let e = error as? ASWebAuthenticationSessionError, e.code != .canceledLogin {
                     self.sesi.statusUnduhan = "Login aman berhenti: \(e.localizedDescription) — coba lagi dari kartu Hubungkan"
                 } else if error == nil {
@@ -652,15 +672,18 @@ struct WebAkunView: UIViewRepresentable {
                 }
                 return
             }
-            // OAuth/hubungkan aplikasi luar: JANGAN dimuat di WKWebView
-            // (Google memutihkannya). Cegat dan buka lembar login aman
-            // sistem yang ephemeral untuk akun ini.
+            // Catat URL konektor Muse asal sebelum redirect provider.
+            if let url = a.request.url, (url.host?.lowercased() ?? "").hasSuffix("muse.ai"),
+               ["connect", "connector", "oauth"].contains(where: { url.path.lowercased().contains($0) }) {
+                urlConnectTerakhir = url
+                CatatUji.tulis("connect-asal \(url.path)")
+            }
+            // OAuth provider DIMUAT di popup webview sesi ini (UA Safari):
+            // cookie sesi Muse + state + opener postMessage utuh, jadi
+            // callback terbaca akun asal. Melempar ke lembar ephemeral
+            // (v1.0.13) membuat Google selesai tapi tidak terhubung.
             if let url = a.request.url, Self.urlOAuth(url) {
-                CatatUji.tulis("cegat-aksi \(url.host ?? "?")\(url.path)")
-                decisionHandler(.cancel)
-                tutupPopup(w)
-                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
-                return
+                CatatUji.tulis("oauth-di-popup \(url.host ?? "?")\(url.path)")
             }
             // Navigasi utama GET: paksa Accept-Language region jaringan
             // (WebKit bawaan mengirim bahasa perangkat). POST tidak disentuh.
@@ -679,11 +702,7 @@ struct WebAkunView: UIViewRepresentable {
         }
         func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             if r.isForMainFrame, let url = r.response.url, Self.urlOAuth(url) {
-                CatatUji.tulis("cegat-respons \(url.host ?? "?")\(url.path)")
-                decisionHandler(.cancel)
-                tutupPopup(w)
-                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
-                return
+                CatatUji.tulis("oauth-respons-di-popup \(url.host ?? "?")\(url.path)")
             }
             let lampiran = (r.response as? HTTPURLResponse)?
                 .value(forHTTPHeaderField: "Content-Disposition")?.lowercased().contains("attachment") ?? false
@@ -719,8 +738,7 @@ struct WebAkunView: UIViewRepresentable {
         func webView(_ w: WKWebView, didReceiveServerRedirectForProvisionalNavigation n: WKNavigation!) {
             CatatUji.tulis("redirect-server ke \(w.url?.host ?? "?")\(w.url?.path ?? "")")
             if let url = w.url, Self.urlOAuth(url) {
-                w.stopLoading(); tutupPopup(w)
-                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
+                CatatUji.tulis("oauth-redirect-di-popup \(url.host ?? "?")")
             }
         }
         func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
@@ -733,11 +751,30 @@ struct WebAkunView: UIViewRepresentable {
             // lembar login aman dan kembalikan webview ke Muse.
             catatNav("selesai \(w.url?.host ?? w.url?.scheme ?? "?")\(w.url?.path ?? "")")
             if let url = w.url, Self.urlOAuth(url) {
-                CatatUji.tulis("cegat-didFinish \(url.host ?? "?")")
-                tutupPopup(w)
-                if w === sesi.webView { w.load(permintaanRegion(AppStore.urlMuse)) }
-                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
+                // Google masih menolak webview? Fallback: ulangi alur
+                // utuh dari URL konektor Muse di lembar aman ephemeral
+                // (login Muse + Google satu jar, callback konsisten).
+                w.evaluateJavaScript("(document.body?document.body.innerText:'').slice(0,800)") { [weak self] hasil, _ in
+                    guard let self else { return }
+                    let teks = (hasil as? String ?? "").lowercased()
+                    CatatUji.tulis("oauth-halaman \(url.host ?? "?") teks=\(teks.prefix(120))")
+                    if !self.fallbackSudah,
+                       teks.contains("disallowed_useragent") || teks.contains("may not be secure") || teks.contains("access blocked") {
+                        self.fallbackSudah = true
+                        let tujuan = self.urlConnectTerakhir ?? url
+                        CatatUji.tulis("fallback-lembar-aman dari \(tujuan.host ?? "?")\(tujuan.path)")
+                        self.tutupPopup(w)
+                        self.sesi.statusUnduhan = "Google menolak di dalam sesi; lembar aman dibuka dari konektor Muse — masuk akun Muse ini lalu Google sampai selesai"
+                        self.luncurkanLoginAman(tujuan)
+                    }
+                }
                 return
+            }
+            // Popup callback kembali ke muse.ai: segarkan sesi asal
+            // supaya status konektor terbaca tanpa tunggu popup ditutup.
+            if w !== sesi.webView, (w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                sesi.webView?.reload()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.sesi.webView?.reload() }
             }
             periksaIsiHalaman(w)
         }
@@ -766,16 +803,16 @@ struct WebAkunView: UIViewRepresentable {
             // dengan sesi akun ini, tampil sebagai overlay di atas sesi.
             let u = a.request.url
             catatNav("popup \(u?.host ?? u?.scheme ?? "kosong")\(u?.path ?? "")")
-            if let u, Self.urlOAuth(u) {
-                DispatchQueue.main.async { self.luncurkanLoginAman(u) }
-                return nil
-            }
+            if let u, (u.host?.lowercased() ?? "").hasSuffix("muse.ai") { urlConnectTerakhir = u }
+            // Popup OAuth langsung: tetap webview anak sesi ini (di bawah),
+            // bukan lembar ephemeral, supaya callback terikat akun asal.
             if let u, !["http", "https", "about", ""].contains(u.scheme?.lowercased() ?? "") {
                 DispatchQueue.main.async { self.sesi.tautanLuar = u }
                 return nil
             }
             c.preferences.javaScriptCanOpenWindowsAutomatically = true
             let anak = WKWebView(frame: w.bounds, configuration: c)
+            anak.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
             anak.navigationDelegate = self
             anak.uiDelegate = self
             anak.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -789,6 +826,10 @@ struct WebAkunView: UIViewRepresentable {
             popupWebViews.removeAll { $0 === w }
             w.removeFromSuperview()
             sesi.webView?.reload()
+            for jeda in [2.0, 5.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { [weak self] in self?.sesi.webView?.reload() }
+            }
+            sesi.statusUnduhan = "Popup konektor ditutup — status hubungannya dimuat ulang di sesi \(sesi.akun.nama)"
         }
         func webView(_ w: WKWebView, navigationResponse r: WKNavigationResponse, didBecome download: WKDownload) {
             download.delegate = self
