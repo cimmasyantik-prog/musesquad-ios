@@ -269,7 +269,7 @@ enum UjiAkunAsli {
                             }
                             js("""
                             (function(){var els=[...document.querySelectorAll('button,a,[role=button]')];
-                            var g=els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
+                            var g=els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim())) || els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
                                   els.find(e=>/jelajahi semua|explore all/i.test(e.innerText||'')) ||
                                   els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120) ||
                                   els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim())) ||
@@ -279,7 +279,7 @@ enum UjiAkunAsli {
                               var row=g; for(var k=0;k<6&&row;k++){var hb=[...(row.querySelectorAll?row.querySelectorAll('button,a,[role=button]'):[])].find(e=>/hubungkan|connect/i.test(e.innerText||''));
                                 if(hb){hb.click();return 'klik-hubungkan-gmail'} row=row.parentElement;}
                               g.click();return 'klik-label-gmail'}
-                            if(g){g.click();return 'klik: '+(g.innerText||'').slice(0,80)}
+                            if(g){g.click();return 'klik: '+g.tagName+'|'+(g.getAttribute('aria-label')||'')+'|'+(g.innerText||'').slice(0,80)}
                             return 'gmail-tidak-ditemukan'})()
                             """) { CatatUji.tulis("akun-asli \($0 ?? "-")") }
                         }
