@@ -268,12 +268,12 @@ enum UjiAkunAsli {
                                 CatatUji.tulis("akun-asli halaman: \(String(describing: $0 ?? "-").prefix(220))")
                             }
                             js("""
-                            (function(){var els=[...document.querySelectorAll('button,a,[role=button],div')];
+                            (function(){var els=[...document.querySelectorAll('button,a,[role=button]')];
                             var g=els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
                                   els.find(e=>/jelajahi semua|explore all/i.test(e.innerText||'')) ||
                                   els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120) ||
+                                  els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim())) ||
                                   els.find(e=>/konektor|connector|hubungkan/i.test((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')) && (e.innerText||'').length<120) ||
-                                  els.find(e=>/pengaturan|settings/i.test((e.innerText||'')+' '+(e.getAttribute('aria-label')||''))) ||
                                   document.querySelector('button[aria-label*=obrolan i],button[aria-label*=menu i]');
                             if(g && /^gmail$/i.test((g.innerText||'').trim())){
                               var row=g; for(var k=0;k<6&&row;k++){var hb=[...(row.querySelectorAll?row.querySelectorAll('button,a,[role=button]'):[])].find(e=>/hubungkan|connect/i.test(e.innerText||''));
