@@ -351,6 +351,12 @@ struct SesiIsiView: View {
                     Text("Halaman luar tidak tampil").font(.headline).foregroundColor(.white)
                     Text(alasan).font(.footnote).foregroundColor(.white.opacity(0.85))
                         .multilineTextAlignment(.center)
+                    if !sesi.logNavigasi.isEmpty {
+                        Text(sesi.logNavigasi.joined(separator: "\n"))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.6))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if let url = sesi.urlOAuthTerakhir {
                         Button {
                             sesi.koordinator?.luncurkanLoginAman(url)

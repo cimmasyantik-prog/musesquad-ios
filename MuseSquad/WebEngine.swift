@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AuthenticationServices
+import SafariServices
 
 /// Pencatat bukti uji OAuth di simulator (aktif hanya dengan argumen
 /// peluncuran -ujiOAuth). Menulis peristiwa cegatan/login aman ke
@@ -383,6 +384,9 @@ final class SesiWeb: ObservableObject {
     /// pilihan Login aman / Coba lagi / Kembali ke Muse, bukan layar
     /// putih diam seperti bukti IMG_1368.
     @Published var gagalHalaman: String?
+    /// Log navigasi terakhir (host+path saja) untuk diagnosis layar
+    /// putih connect: tampil di kartu gagal supaya alur aslinya terlihat.
+    @Published var logNavigasi: [String] = []
     /// URL OAuth terakhir yang dicegat, untuk tombol Login aman.
     var urlOAuthTerakhir: URL?
     weak var koordinator: WebAkunView.Koordinator?
@@ -468,6 +472,18 @@ struct WebAkunView: UIViewRepresentable {
         // tidak dibagi ke Safari/akun lain — tiap akun mulai bersih dan
         // koneksi tersimpan di akun Muse pemilik sesi ini di server.
         private var sesiAuth: ASWebAuthenticationSession?
+        private var popupWebViews: [WKWebView] = []
+        func tutupPopup(_ w: WKWebView) {
+            guard popupWebViews.contains(where: { $0 === w }) else { return }
+            popupWebViews.removeAll { $0 === w }
+            w.removeFromSuperview()
+        }
+        func catatNav(_ teks: String) {
+            CatatUji.tulis(teks)
+            DispatchQueue.main.async {
+                self.sesi.logNavigasi = Array((self.sesi.logNavigasi + [teks]).suffix(8))
+            }
+        }
         private var tokenPutih = 0
         static func urlOAuth(_ url: URL) -> Bool {
             let host = url.host?.lowercased() ?? ""
@@ -523,7 +539,11 @@ struct WebAkunView: UIViewRepresentable {
                     CatatUji.tulis("loginAman start-ulang=\(mulai2)")
                     if !mulai2 {
                         self.sesiAuth = nil
-                        self.sesi.gagalHalaman = "Lembar login aman tidak bisa dibuka di perangkat ini."
+                        // Jalur lain: SFSafariViewController di dalam aplikasi.
+                        self.catatNav("loginAman gagal, fallback Safari")
+                        let safari = SFSafariViewController(url: url)
+                        self.presentationAnchor(for: auth).rootViewController?
+                            .present(safari, animated: true)
                     }
                 }
             }
@@ -535,25 +555,25 @@ struct WebAkunView: UIViewRepresentable {
             tokenPutih += 1
             let token = tokenPutih
             let urlAwal = w.url
-            guard let host = urlAwal?.host?.lowercased(), !host.hasSuffix("muse.ai") else { return }
+            let host = urlAwal?.host?.lowercased() ?? "about"
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
                 guard let self, self.tokenPutih == token, w.url == urlAwal, self.sesi.memuat else { return }
                 self.sesi.memuat = false
+                self.catatNav("putih-timeout \(host)\(urlAwal?.path ?? "")")
                 self.sesi.gagalHalaman = "Halaman \(host) tidak selesai dimuat dalam 25 detik (jaringan/VPN lambat atau halaman menolak webview tertanam)."
             }
         }
         private func periksaIsiHalaman(_ w: WKWebView) {
-            guard let host = w.url?.host?.lowercased() else { return }
+            let host = w.url?.host?.lowercased() ?? "about"
             let jalur = w.url?.path.lowercased() ?? ""
-            let halamanConnect = host.hasSuffix("muse.ai") &&
-                (jalur.contains("connect") || jalur.contains("oauth") || jalur.contains("gmail") || jalur.contains("calendar"))
-            guard !host.hasSuffix("muse.ai") || halamanConnect else { return }
+            let halamanConnect = jalur.contains("connect") || jalur.contains("oauth") || jalur.contains("gmail") || jalur.contains("calendar")
             let urlAwal = w.url
             DispatchQueue.main.asyncAfter(deadline: .now() + (halamanConnect ? 8 : 4)) { [weak self] in
                 guard let self, w.url == urlAwal, !self.sesi.memuat else { return }
                 w.evaluateJavaScript("(document.body?document.body.innerText:'').trim().length") { hasil, _ in
                     let panjang = (hasil as? NSNumber)?.intValue ?? -1
                     if panjang >= 0 && panjang < 5 && w.url == urlAwal {
+                        self.catatNav("putih-kosong \(host)\(jalur)")
                         self.sesi.gagalHalaman = "Halaman \(host) tampil putih/kosong. Penyedia login seperti Google menolak OAuth di webview tertanam; pakai Login aman supaya dibuka di lembar browser sistem."
                     }
                 }
@@ -602,6 +622,15 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let u = a.request.url, a.targetFrame?.isMainFrame != false {
+                catatNav("aksi \(u.host ?? u.scheme ?? "?")\(u.path)")
+            }
+            // about:blank di frame utama jangan menimpa sesi jadi putih:
+            // popup connect ditangani webview anak di createWebView.
+            if a.targetFrame?.isMainFrame == true, a.request.url?.absoluteString == "about:blank" {
+                catatNav("about:blank utama ditahan")
+                decisionHandler(.cancel); return
+            }
             if a.shouldPerformDownload { decisionHandler(.download); return }
             let skema = a.request.url?.scheme?.lowercased() ?? ""
             if skema == "blob" || skema == "data" {
@@ -625,9 +654,10 @@ struct WebAkunView: UIViewRepresentable {
             // OAuth/hubungkan aplikasi luar: JANGAN dimuat di WKWebView
             // (Google memutihkannya). Cegat dan buka lembar login aman
             // sistem yang ephemeral untuk akun ini.
-            if a.targetFrame?.isMainFrame == true, let url = a.request.url, Self.urlOAuth(url) {
+            if let url = a.request.url, Self.urlOAuth(url) {
                 CatatUji.tulis("cegat-aksi \(url.host ?? "?")\(url.path)")
                 decisionHandler(.cancel)
+                tutupPopup(w)
                 DispatchQueue.main.async { self.luncurkanLoginAman(url) }
                 return
             }
@@ -650,6 +680,7 @@ struct WebAkunView: UIViewRepresentable {
             if r.isForMainFrame, let url = r.response.url, Self.urlOAuth(url) {
                 CatatUji.tulis("cegat-respons \(url.host ?? "?")\(url.path)")
                 decisionHandler(.cancel)
+                tutupPopup(w)
                 DispatchQueue.main.async { self.luncurkanLoginAman(url) }
                 return
             }
@@ -685,7 +716,7 @@ struct WebAkunView: UIViewRepresentable {
         func webView(_ w: WKWebView, didReceiveServerRedirectForProvisionalNavigation n: WKNavigation!) {
             CatatUji.tulis("redirect-server ke \(w.url?.host ?? "?")\(w.url?.path ?? "")")
             if let url = w.url, Self.urlOAuth(url) {
-                w.stopLoading()
+                w.stopLoading(); tutupPopup(w)
                 DispatchQueue.main.async { self.luncurkanLoginAman(url) }
             }
         }
@@ -697,10 +728,11 @@ struct WebAkunView: UIViewRepresentable {
             // Redirect server bisa lolos dari cegatan navigasi: kalau
             // halaman OAuth telanjur termuat di webview, pindahkan ke
             // lembar login aman dan kembalikan webview ke Muse.
-            CatatUji.tulis("didFinish \(w.url?.host ?? "?")\(w.url?.path ?? "")")
+            catatNav("selesai \(w.url?.host ?? w.url?.scheme ?? "?")\(w.url?.path ?? "")")
             if let url = w.url, Self.urlOAuth(url) {
                 CatatUji.tulis("cegat-didFinish \(url.host ?? "?")")
-                w.load(permintaanRegion(AppStore.urlMuse))
+                tutupPopup(w)
+                if w === sesi.webView { w.load(permintaanRegion(AppStore.urlMuse)) }
                 DispatchQueue.main.async { self.luncurkanLoginAman(url) }
                 return
             }
@@ -721,21 +753,37 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-            // Popup/window.open (OAuth hubungkan Gmail/Kalender) dimuat di
-            // webview sesi yang sama, bukan jendela/aplikasi luar. Skema
-            // aplikasi ditahan jadi pilihan di dalam aplikasi.
-            if a.targetFrame == nil, let u = a.request.url {
-                let skema = u.scheme?.lowercased() ?? ""
-                if Self.urlOAuth(u) {
-                    CatatUji.tulis("cegat-popup \(u.host ?? "?")\(u.path)")
-                    DispatchQueue.main.async { self.luncurkanLoginAman(u) }
-                } else if ["http", "https", "about", ""].contains(skema) {
-                    w.load(permintaanRegion(u))
-                } else {
-                    DispatchQueue.main.async { self.sesi.tautanLuar = u }
-                }
+            // Akar layar putih connect (IMG_1369): Muse membuka popup
+            // connect (sering window.open('about:blank') lalu JS mengisi
+            // location + menunggu postMessage). Mengembalikan nil membuat
+            // popup gagal diam-diam dan halaman connect menunggu putih.
+            // Sekarang popup = webview anak sungguhan, data store sama
+            // dengan sesi akun ini, tampil sebagai overlay di atas sesi.
+            let u = a.request.url
+            catatNav("popup \(u?.host ?? u?.scheme ?? "kosong")\(u?.path ?? "")")
+            if let u, Self.urlOAuth(u) {
+                DispatchQueue.main.async { self.luncurkanLoginAman(u) }
+                return nil
             }
-            return nil
+            if let u, !["http", "https", "about", ""].contains(u.scheme?.lowercased() ?? "") {
+                DispatchQueue.main.async { self.sesi.tautanLuar = u }
+                return nil
+            }
+            c.preferences.javaScriptCanOpenWindowsAutomatically = true
+            let anak = WKWebView(frame: w.bounds, configuration: c)
+            anak.navigationDelegate = self
+            anak.uiDelegate = self
+            anak.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            anak.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.11, alpha: 1)
+            popupWebViews.append(anak)
+            w.addSubview(anak)
+            return anak
+        }
+        func webViewDidClose(_ w: WKWebView) {
+            catatNav("popup ditutup \(w.url?.host ?? "?")\(w.url?.path ?? "")")
+            popupWebViews.removeAll { $0 === w }
+            w.removeFromSuperview()
+            sesi.webView?.reload()
         }
         func webView(_ w: WKWebView, navigationResponse r: WKNavigationResponse, didBecome download: WKDownload) {
             download.delegate = self

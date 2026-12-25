@@ -169,6 +169,14 @@ struct UjiOAuthView: View {
                     // Server lokal runner membalas 302 ke Google, meniru
                     // redirect server muse.ai -> accounts.google.com.
                     wv.load(URLRequest(url: URL(string: "http://127.0.0.1:8765/redirect")!))
+                case "popup-blank":
+                    // Alur connect asli yang diduga: window.open about:blank
+                    // lalu JS mengisi location ke Google + postMessage.
+                    wv.stopLoading()
+                    wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Halaman connect</h1><script>var p=window.open('about:blank','_blank');setTimeout(function(){if(p){p.location='\(Self.urlGoogle.absoluteString)'}else{document.body.innerHTML+='<p>POPUP NULL</p>'}},800)</script></body></html>",
+                                      baseURL: URL(string: "https://muse.ai/"))
+                case "connect-asli":
+                    wv.load(URLRequest(url: URL(string: "https://muse.ai/")!))
                 case "popup":
                     wv.stopLoading()
                     wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Halaman connect contoh</h1><script>setTimeout(function(){window.open('\(Self.urlGoogle.absoluteString)','_blank')},800)</script></body></html>",
