@@ -17,8 +17,8 @@ targets:
       properties:
         CFBundleDevelopmentRegion: id
         CFBundleDisplayName: MuseSquad
-        CFBundleShortVersionString: "1.0.8"
-        CFBundleVersion: "9"
+        CFBundleShortVersionString: "1.0.9"
+        CFBundleVersion: "10"
         UILaunchScreen:
           UIColorName: LaunchBackground
         ITSAppUsesNonExemptEncryption: false
