@@ -17,8 +17,8 @@ targets:
       properties:
         CFBundleDevelopmentRegion: id
         CFBundleDisplayName: MuseSquad
-        CFBundleShortVersionString: "1.0.11"
-        CFBundleVersion: "12"
+        CFBundleShortVersionString: "1.0.12"
+        CFBundleVersion: "13"
         UILaunchScreen:
           UIColorName: LaunchBackground
         CFBundleURLTypes:
@@ -46,8 +46,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cimma.musesquad
-        MARKETING_VERSION: "1.0.11"
-        CURRENT_PROJECT_VERSION: "12"
+        MARKETING_VERSION: "1.0.12"
+        CURRENT_PROJECT_VERSION: "13"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
