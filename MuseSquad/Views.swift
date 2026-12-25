@@ -138,6 +138,9 @@ struct SesiAkunView: View {
     @EnvironmentObject var region: RegionOtomatis
     @Environment(\.dismiss) private var tutup
     @State private var akunAktif: Akun
+    /// Sesi aktif diobservasi supaya titik + label status header
+    /// ikut berubah saat probe menemukan terputus/bekerja.
+    @ObservedObject private var sesiAktif: SesiWeb
     /// Akun yang sesinya pernah dibuka di layar ini: webview-nya
     /// tetap bertumpuk hidup di belakang sesi aktif (v1.0.16),
     /// tidak dilepas/dibekukan saat ganti sesi.
@@ -150,12 +153,14 @@ struct SesiAkunView: View {
     init(akunAwal: Akun) {
         _akunAktif = State(initialValue: akunAwal)
         _dibukaIds = State(initialValue: [akunAwal.id])
+        _sesiAktif = ObservedObject(wrappedValue: SesiWeb.untuk(akunAwal))
     }
     /// Ganti sesi: sesi lama tetap hidup di belakang, sesi tujuan
     /// dibangunkan+diprobe supaya langsung tampil kerja.
     func gantiKe(_ akun: Akun) {
         if !dibukaIds.contains(akun.id) { dibukaIds.append(akun.id) }
         akunAktif = akun
+        sesiAktif = SesiWeb.untuk(akun)
         store.tandaiDibuka(akun)
         for id in dibukaIds {
             if let a = store.akunList.first(where: { $0.id == id }) {
@@ -177,13 +182,17 @@ struct SesiAkunView: View {
                         HStack(spacing: 9) {
                             ZStack(alignment: .bottomTrailing) {
                                 AvatarAkun(nama: akunAktif.nama, ukuran: 34)
-                                Circle().fill(warnaStatus(store.statusTampil(akunAktif)))
+                                Circle().fill(warnaStatus(sesiAktif.statusKoneksi.isEmpty
+                                    ? store.statusTampil(akunAktif) : sesiAktif.statusKoneksi))
                                     .frame(width: 10, height: 10)
                                     .overlay(Circle().stroke(Color(red: 0.06, green: 0.06, blue: 0.11), lineWidth: 2))
                             }
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(akunAktif.nama).font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                                Text("Sesi aktif · ketuk untuk ganti").font(.system(size: 11)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+                                Text(sesiAktif.statusKoneksi.isEmpty
+                                    ? "Sesi aktif · ketuk untuk ganti"
+                                    : "\(sesiAktif.statusKoneksi) · ketuk untuk ganti")
+                                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
                             }
                             Spacer(minLength: 2)
                             Image(systemName: dropdownTerbuka ? "chevron.up" : "chevron.down")
