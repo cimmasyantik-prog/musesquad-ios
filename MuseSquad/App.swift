@@ -270,7 +270,7 @@ enum UjiAkunAsli {
                             }
                             js("""
                             (function(){var els=[...document.querySelectorAll('button,a,[role=button]')];
-                            var g=(!window.__ujiPengaturan && els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim()))) || els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
+                            var g=els.find(e=>/^(hubungkan|connect)$/i.test((e.innerText||'').trim())) || (!window.__ujiPengaturan && els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim()))) || els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
                                   els.find(e=>/jelajahi semua|explore all/i.test(e.innerText||'')) ||
                                   els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120) ||
                                   els.find(e=>/^(pengaturan|settings)$/i.test((e.innerText||'').trim())) ||
