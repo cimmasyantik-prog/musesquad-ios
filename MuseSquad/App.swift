@@ -153,6 +153,29 @@ struct UjiOAuthView: View {
         return "langsung"
     }
     static let urlGoogle = URL(string: "https://accounts.google.com/o/oauth2/v2/auth?client_id=uji.apps.googleusercontent.com&redirect_uri=https://muse.ai/callback&response_type=code&scope=https://www.googleapis.com/auth/gmail.readonly&state=uji")!
+
+    /// Muat halaman lokal uji dengan percobaan ulang: navigasi muse.ai
+    /// awal bisa menimpa loadHTMLString (race terbukti di log), jadi
+    /// periksa penanda halaman dan muat ulang sampai benar-benar tampil.
+    func muatLokalUji(_ wv: WKWebView, html: String, base: URL, penanda: String,
+                      sisa: Int = 8, selesai: @escaping () -> Void) {
+        wv.stopLoading()
+        wv.loadHTMLString(html, baseURL: base)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            wv.evaluateJavaScript("(document.body?document.body.innerText:'')") { hasil, _ in
+                if ((hasil as? String) ?? "").contains(penanda) {
+                    CatatUji.tulis("uji halaman lokal tampil penanda=\(penanda)")
+                    selesai()
+                } else if sisa > 0 {
+                    CatatUji.tulis("uji halaman lokal belum tampil, muat ulang sisa=\(sisa)")
+                    muatLokalUji(wv, html: html, base: base, penanda: penanda, sisa: sisa - 1, selesai: selesai)
+                } else {
+                    CatatUji.tulis("uji halaman lokal GAGAL tampil penanda=\(penanda)")
+                    selesai()
+                }
+            }
+        }
+    }
     var body: some View {
         ZStack(alignment: .top) {
             WebAkunView(sesi: sesi).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -192,24 +215,18 @@ struct UjiOAuthView: View {
                     NotifikasiLokal.bersama.kirim(judul: "UjiOAuth",
                         isi: "Banner uji notifikasi — tahan untuk Balas",
                         akunId: sesi.akun.id, jedaDetik: 6)
-                    wv.stopLoading()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { wv.stopLoading()
-                    wv.loadHTMLString("<html><body style='background:#111;color:#fff'><main><p>halo uji notifikasi</p><p>Siap Bos, ini balasan uji yang cukup panjang untuk terdeteksi stabil oleh pemantau native.</p></main></body></html>",
-                                      baseURL: URL(string: "https://muse.ai/"))
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    muatLokalUji(wv,
+                        html: "<html><body style='background:#111;color:#fff'><main><p>halo uji notifikasi</p><p>Siap Bos, ini balasan uji yang cukup panjang untuk terdeteksi stabil oleh pemantau native.</p></main></body></html>",
+                        base: URL(string: "https://muse.ai/")!, penanda: "halo uji notifikasi") {
                         sesi.koordinator?.mulaiPantauBalasan(prompt: "halo uji notifikasi")
                     }
                 case "unggahan":
                     // Bukti unggahan: halaman lokal dgn input file,
                     // berkas 600 KB disuntik berpotongan, halaman
                     // mengunggah FormData ke server lokal runner.
-                    wv.stopLoading()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { wv.stopLoading()
-                    wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Uji unggahan</h1><input type=file id=f><p id=st>menunggu</p><script>document.getElementById('f').addEventListener('change',function(e){var berkas=e.target.files[0];document.getElementById('st').textContent='berkas:'+berkas.name+':'+berkas.size;var fd=new FormData();fd.append('file',berkas);fetch('/upload',{method:'POST',body:fd}).then(function(r){document.getElementById('st').textContent+=' upload-http:'+r.status;});});</script></body></html>",
-                                      baseURL: URL(string: "http://127.0.0.1:8765/"))
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    muatLokalUji(wv,
+                        html: "<html><body style='background:#111;color:#fff'><h1>Uji unggahan</h1><input type=file id=f><p id=st>menunggu</p><script>document.getElementById('f').addEventListener('change',function(e){var berkas=e.target.files[0];document.getElementById('st').textContent='berkas:'+berkas.name+':'+berkas.size;var fd=new FormData();fd.append('file',berkas);fetch('/upload',{method:'POST',body:fd}).then(function(r){document.getElementById('st').textContent+=' upload-http:'+r.status;});});</script></body></html>",
+                        base: URL(string: "http://127.0.0.1:8765/")!, penanda: "Uji unggahan") {
                         let data = Data(repeating: 65, count: 600 * 1024)
                         sesi.koordinator?.suntikBerkas(nama: "uji-unggahan.txt", tipe: "text/plain", data: data)
                     }
