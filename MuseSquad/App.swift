@@ -273,7 +273,8 @@ enum UjiAkunAsli {
                             var g=(!window.__ujiPengaturan && els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim()))) || els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
                                   els.find(e=>/jelajahi semua|explore all/i.test(e.innerText||'')) ||
                                   els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120) ||
-                                  els.find(e=>/^(pengaturan|settings)$/i.test((e.getAttribute('aria-label')||'').trim())) ||
+                                  els.find(e=>/^(pengaturan|settings)$/i.test((e.innerText||'').trim())) ||
+                                  [...document.querySelectorAll('div,li,span')].find(e=>/^(pengaturan|settings)$/i.test((e.innerText||'').trim()) && e.children.length===0) ||
                                   els.find(e=>/konektor|connector|hubungkan/i.test((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')) && (e.innerText||'').length<120) ||
                                   document.querySelector('button[aria-label*=obrolan i],button[aria-label*=menu i]');
                             if(g && /^gmail$/i.test((g.innerText||'').trim())){
