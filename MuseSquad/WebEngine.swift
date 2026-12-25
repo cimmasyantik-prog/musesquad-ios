@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import AuthenticationServices
 
 let skripGambar = """
 (function(){
@@ -358,6 +359,13 @@ final class SesiWeb: ObservableObject {
     /// Host halaman sesi saat ini, untuk tombol kembali ke Muse sesudah
     /// menghubungkan Gmail/Kalender/OAuth di webview yang sama.
     @Published var hostSaatIni = ""
+    /// Halaman luar (mis. OAuth Google) putih/mentok: alasan jujur +
+    /// pilihan Login aman / Coba lagi / Kembali ke Muse, bukan layar
+    /// putih diam seperti bukti IMG_1368.
+    @Published var gagalHalaman: String?
+    /// URL OAuth terakhir yang dicegat, untuk tombol Login aman.
+    var urlOAuthTerakhir: URL?
+    weak var koordinator: WebAkunView.Koordinator?
     /// Kunci region yang skripnya sudah terpasang di webview ini.
     var regionDiterapkan: String?
     weak var webView: WKWebView?
@@ -372,6 +380,7 @@ struct WebAkunView: UIViewRepresentable {
             lama.removeFromSuperview()
             lama.navigationDelegate = context.coordinator
             lama.uiDelegate = context.coordinator
+            sesi.koordinator = context.coordinator
             // Region berubah selagi sesi tidak tampil: pasang ulang skrip
             // region lalu muat ulang supaya halaman ikut region baru.
             if sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci {
@@ -384,13 +393,14 @@ struct WebAkunView: UIViewRepresentable {
         let wv = buatWebView(akun: sesi.akun, handlerUnduhan: context.coordinator)
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
+        sesi.koordinator = context.coordinator
         sesi.webView = wv
         sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
         wv.load(permintaanRegion(AppStore.urlMuse))
         return wv
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-    final class Koordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    final class Koordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding {
         private var rakitan: [String: (nama: String, handle: FileHandle, url: URL, terima: Int, total: Int)] = [:]
         private var namaUnduhan: [ObjectIdentifier: String] = [:]
         static func folderUnduhan() -> URL {
@@ -425,6 +435,93 @@ struct WebAkunView: UIViewRepresentable {
             DispatchQueue.main.async {
                 self.sesi.statusUnduhan = teks
                 if let b = berkas { self.sesi.berkasUnduhan = b }
+            }
+        }
+        // MARK: - OAuth aplikasi luar lewat ASWebAuthenticationSession
+        //
+        // Diagnosis layar putih Gmail (IMG_1368): Google menolak OAuth di
+        // webview tertanam (kebijakan disallowed_useragent) — accounts.
+        // google.com di WKWebView berhenti di halaman putih/kosong, bukan
+        // jaringan VPN yang salah. Jalur resmi Apple untuk ini adalah
+        // ASWebAuthenticationSession (lembar browser sistem, bukan aplikasi
+        // Gmail): Google menerimanya, dan ephemeral berarti cookie login
+        // tidak dibagi ke Safari/akun lain — tiap akun mulai bersih dan
+        // koneksi tersimpan di akun Muse pemilik sesi ini di server.
+        private var sesiAuth: ASWebAuthenticationSession?
+        private var tokenPutih = 0
+        static func urlOAuth(_ url: URL) -> Bool {
+            let host = url.host?.lowercased() ?? ""
+            if host.isEmpty || host.hasSuffix("muse.ai") { return false }
+            let hostOAuth = ["accounts.google.com", "login.microsoftonline.com",
+                             "login.live.com", "appleid.apple.com",
+                             "auth.atlassian.com", "login.salesforce.com"]
+            if hostOAuth.contains(host) { return true }
+            let path = url.path.lowercased()
+            let query = url.query?.lowercased() ?? ""
+            let jalurOAuth = path.contains("oauth") || path.contains("/authorize")
+            let parameterOAuth = query.contains("client_id") || query.contains("redirect_uri")
+            return jalurOAuth && parameterOAuth
+        }
+        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+            sesi.webView?.window
+                ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .flatMap { $0.windows }.first { $0.isKeyWindow }
+                ?? ASPresentationAnchor()
+        }
+        /// Buka OAuth di lembar login aman sistem (ephemeral per akun).
+        /// Selesai/dibatalkan: sesi Muse dimuat ulang supaya status
+        /// terhubungnya terbaca, callback kembali ke sesi asal ini.
+        func luncurkanLoginAman(_ url: URL) {
+            sesi.urlOAuthTerakhir = url
+            sesi.gagalHalaman = nil
+            let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "musesquad") { [weak self] _, error in
+                guard let self else { return }
+                self.sesiAuth = nil
+                // Redirect akhir OAuth muse.ai terjadi di dalam lembar ini;
+                // pengguna menutupnya sesudah halaman Muse tampil, atau
+                // membatalkan. Dua-duanya: muat ulang sesi asal.
+                self.sesi.webView?.load(permintaanRegion(AppStore.urlMuse))
+                if let e = error as? ASWebAuthenticationSessionError, e.code != .canceledLogin {
+                    self.sesi.statusUnduhan = "Login aman berhenti: \(e.localizedDescription) — coba lagi dari kartu Hubungkan"
+                } else if error == nil {
+                    self.sesi.statusUnduhan = "Kembali ke sesi \(self.sesi.akun.nama) — periksa status hubungannya"
+                }
+            }
+            auth.presentationContextProvider = self
+            // Ephemeral: tidak memakai/menyimpan cookie Safari, jadi login
+            // Google akun A tidak bocor ke sesi akun B.
+            auth.prefersEphemeralWebBrowserSession = true
+            sesiAuth = auth
+            if !auth.start() {
+                sesiAuth = nil
+                sesi.gagalHalaman = "Lembar login aman tidak bisa dibuka di perangkat ini."
+            }
+        }
+        /// Pengawas halaman putih: halaman luar yang selesai dimuat tapi
+        /// kosong, atau memuat tanpa selesai, tidak boleh mentok putih
+        /// diam — tampilkan alasan + pilihan.
+        private func awasiHalamanPutih(_ w: WKWebView) {
+            tokenPutih += 1
+            let token = tokenPutih
+            let urlAwal = w.url
+            guard let host = urlAwal?.host?.lowercased(), !host.hasSuffix("muse.ai") else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+                guard let self, self.tokenPutih == token, w.url == urlAwal, self.sesi.memuat else { return }
+                self.sesi.memuat = false
+                self.sesi.gagalHalaman = "Halaman \(host) tidak selesai dimuat dalam 25 detik (jaringan/VPN lambat atau halaman menolak webview tertanam)."
+            }
+        }
+        private func periksaIsiHalaman(_ w: WKWebView) {
+            guard let host = w.url?.host?.lowercased(), !host.hasSuffix("muse.ai") else { return }
+            let urlAwal = w.url
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self, w.url == urlAwal, !self.sesi.memuat else { return }
+                w.evaluateJavaScript("(document.body?document.body.innerText:'').trim().length") { hasil, _ in
+                    let panjang = (hasil as? NSNumber)?.intValue ?? -1
+                    if panjang >= 0 && panjang < 5 && w.url == urlAwal {
+                        self.sesi.gagalHalaman = "Halaman \(host) tampil putih/kosong. Penyedia login seperti Google menolak OAuth di webview tertanam; pakai Login aman supaya dibuka di lembar browser sistem."
+                    }
+                }
             }
         }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
@@ -490,6 +587,14 @@ struct WebAkunView: UIViewRepresentable {
                 }
                 return
             }
+            // OAuth/hubungkan aplikasi luar: JANGAN dimuat di WKWebView
+            // (Google memutihkannya). Cegat dan buka lembar login aman
+            // sistem yang ephemeral untuk akun ini.
+            if a.targetFrame?.isMainFrame == true, let url = a.request.url, Self.urlOAuth(url) {
+                decisionHandler(.cancel)
+                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
+                return
+            }
             // Navigasi utama GET: paksa Accept-Language region jaringan
             // (WebKit bawaan mengirim bahasa perangkat). POST tidak disentuh.
             if a.targetFrame?.isMainFrame == true,
@@ -531,6 +636,8 @@ struct WebAkunView: UIViewRepresentable {
         }
         func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
             sesi.memuat = true; sesi.progresMuat = 0.08
+            if (w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") { sesi.gagalHalaman = nil }
+            awasiHalamanPutih(w)
         }
         func webView(_ w: WKWebView, didCommit n: WKNavigation!) { sesi.progresMuat = 0.55 }
         func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
@@ -538,14 +645,29 @@ struct WebAkunView: UIViewRepresentable {
             sesi.hostSaatIni = w.url?.host?.lowercased() ?? ""
             let u = (w.url?.absoluteString ?? "").lowercased()
             sesi.sesiHabis = u.contains("login") || u.contains("sign-in") || u.contains("signin")
+            // Redirect server bisa lolos dari cegatan navigasi: kalau
+            // halaman OAuth telanjur termuat di webview, pindahkan ke
+            // lembar login aman dan kembalikan webview ke Muse.
+            if let url = w.url, Self.urlOAuth(url) {
+                w.load(permintaanRegion(AppStore.urlMuse))
+                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
+                return
+            }
+            periksaIsiHalaman(w)
         }
         func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
             sesi.memuat = false; sesi.progresMuat = 0
             sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
+            if !(w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                sesi.gagalHalaman = "Gagal memuat halaman luar: \(e.localizedDescription)"
+            }
         }
         func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
             sesi.memuat = false; sesi.progresMuat = 0
             sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
+            if !(w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                sesi.gagalHalaman = "Gagal memuat halaman luar: \(e.localizedDescription)"
+            }
         }
         func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
             // Popup/window.open (OAuth hubungkan Gmail/Kalender) dimuat di
@@ -553,7 +675,9 @@ struct WebAkunView: UIViewRepresentable {
             // aplikasi ditahan jadi pilihan di dalam aplikasi.
             if a.targetFrame == nil, let u = a.request.url {
                 let skema = u.scheme?.lowercased() ?? ""
-                if ["http", "https", "about", ""].contains(skema) {
+                if Self.urlOAuth(u) {
+                    DispatchQueue.main.async { self.luncurkanLoginAman(u) }
+                } else if ["http", "https", "about", ""].contains(skema) {
                     w.load(permintaanRegion(u))
                 } else {
                     DispatchQueue.main.async { self.sesi.tautanLuar = u }

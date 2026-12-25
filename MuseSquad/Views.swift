@@ -341,6 +341,47 @@ struct SesiIsiView: View {
                 Spacer()
             }
         }
+        .overlay {
+            // Halaman luar putih/mentok (mis. OAuth Google di webview
+            // tertanam): alasan jujur + pilihan, bukan putih diam.
+            if let alasan = sesi.gagalHalaman {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title).foregroundColor(.yellow)
+                    Text("Halaman luar tidak tampil").font(.headline).foregroundColor(.white)
+                    Text(alasan).font(.footnote).foregroundColor(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                    if let url = sesi.urlOAuthTerakhir {
+                        Button {
+                            sesi.koordinator?.luncurkanLoginAman(url)
+                        } label: {
+                            Text("Login aman (disarankan)").font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    HStack(spacing: 10) {
+                        Button("Coba lagi") {
+                            sesi.gagalHalaman = nil
+                            sesi.webView?.reload()
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Kembali ke Muse") {
+                            sesi.gagalHalaman = nil
+                            sesi.webView?.load(permintaanRegion(AppStore.urlMuse))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .foregroundColor(.white)
+                }
+                .padding(20)
+                .background(Color(red: 0.10, green: 0.10, blue: 0.16).opacity(0.97))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.14)))
+                .shadow(color: .black.opacity(0.5), radius: 22, y: 10)
+                .padding(.horizontal, 24)
+            }
+        }
         .overlay(alignment: .topLeading) {
             // Sesudah menghubungkan Gmail/Kalender/OAuth di webview yang
             // sama, tombol ini mengembalikan ke halaman Muse sebelumnya.
