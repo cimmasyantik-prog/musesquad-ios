@@ -175,6 +175,16 @@ struct SesiAkunView: View {
                     .buttonStyle(.plain)
                     // Refresh di header aplikasi, BUKAN melayang di atas halaman
                     // web — tidak menutupi ikon call muse.ai kanan atas.
+                    // Lampiran native: pemilih Foto/File/Kamera yang
+                    // menyuntikkan berkas ke sesi akun ini (pemilih file
+                    // bawaan webview sering mentok di muse.ai).
+                    Button {
+                        SesiWeb.untuk(akunAktif).koordinator?.tampilkanPilihanUnggahan(accept: "", multiple: true)
+                    } label: {
+                        Image(systemName: "paperclip").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                            .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+                    }
+                    .accessibilityLabel("Lampirkan file atau foto")
                     Button { SesiWeb.untuk(akunAktif).webView?.reload() } label: {
                         Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
                             .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
@@ -302,6 +312,31 @@ struct SesiIsiView: View {
             WebAkunView(sesi: sesi)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
+                    VStack(spacing: 8) {
+                    if !sesi.statusUnggahan.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Image(systemName: sesi.unggahanGagal ? "xmark.circle.fill" : "arrow.up.circle.fill")
+                                    .foregroundColor(sesi.unggahanGagal ? .red : .green)
+                                Text(sesi.statusUnggahan).font(.footnote).foregroundColor(.white).lineLimit(2)
+                                Spacer(minLength: 4)
+                                if sesi.unggahanGagal {
+                                    Button("Coba lagi") { sesi.koordinator?.cobaLagiUnggahan() }
+                                        .font(.footnote.weight(.semibold))
+                                }
+                                Button { sesi.statusUnggahan = "" } label: {
+                                    Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(.white.opacity(0.7))
+                                }
+                            }
+                            if sesi.progresUnggahan >= 0 && sesi.progresUnggahan < 100 {
+                                ProgressView(value: sesi.progresUnggahan / 100).tint(.green)
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.black.opacity(0.82))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 12)
+                    }
                     if !sesi.statusUnduhan.isEmpty {
                         HStack(spacing: 10) {
                             Image(systemName: sesi.statusUnduhan.hasPrefix("Gagal") ? "xmark.circle.fill" : "arrow.down.circle.fill")
@@ -319,8 +354,10 @@ struct SesiIsiView: View {
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(Color.black.opacity(0.82))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(.horizontal, 12).padding(.bottom, 10)
+                        .padding(.horizontal, 12)
                     }
+                    }
+                    .padding(.bottom, 10)
                 }
                 .sheet(isPresented: $sesi.tampilBagikan) {
                     if let b = sesi.berkasUnduhan { BagikanView(url: b) }

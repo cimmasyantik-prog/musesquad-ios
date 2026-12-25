@@ -2,6 +2,8 @@ import SwiftUI
 import WebKit
 import AuthenticationServices
 import SafariServices
+import PhotosUI
+import UniformTypeIdentifiers
 
 /// Pencatat bukti uji OAuth di simulator (aktif hanya dengan argumen
 /// peluncuran -ujiOAuth). Menulis peristiwa cegatan/login aman ke
@@ -158,6 +160,101 @@ let skripBalasan = """
    if(!b)return;
    if(/send|kirim/i.test(b.getAttribute('aria-label')||''))mulai(teksComposer());
  },true);
+})();
+"""
+
+
+/// Unggahan lampiran: WKWebView tidak mendukung showOpenFilePicker dan
+/// pemilih file bawaannya sering tidak muncul/mentok di halaman muse.ai
+/// ("upload file susah sekali terkirim"). Klik input file dan panggilan
+/// showOpenFilePicker dialihkan ke pemilih native (Foto/File/Kamera);
+/// berkas pilihan disuntikkan balik sebagai File sungguhan berpotongan
+/// (file besar tidak jadi satu string raksasa). Progres/gagal unggahan
+/// XHR+fetch dilaporkan ke native untuk status + Coba lagi.
+let skripUnggahan = """
+(function(){
+ if(window.__msUnggahan)return; window.__msUnggahan=true;
+ var inputTerakhir=null, resolverPicker=null, suntik=null;
+ function lapor(p){try{window.webkit.messageHandlers.unggahan.postMessage(p);}catch(e){}}
+ document.addEventListener('click',function(ev){
+   var t=ev.target;
+   if(t&&t.tagName==='INPUT'&&t.type==='file'){
+     ev.preventDefault(); ev.stopPropagation();
+     inputTerakhir=t;
+     lapor({jenis:'pilih',accept:t.accept||'',multiple:!!t.multiple});
+   }
+ },true);
+ window.showOpenFilePicker=function(opts){
+   return new Promise(function(resolve,reject){
+     resolverPicker={resolve:resolve,reject:reject};
+     lapor({jenis:'pilih',accept:'',multiple:!!(opts&&opts.multiple)});
+   });
+ };
+ window.__msMulaiSuntik=function(nama,tipe){suntik={nama:nama,tipe:tipe||'application/octet-stream',bagian:[]};};
+ window.__msPotonganSuntik=function(b64){
+   if(!suntik)return;
+   var bin=atob(b64), arr=new Uint8Array(bin.length);
+   for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+   suntik.bagian.push(arr);
+ };
+ window.__msSelesaiSuntik=function(){
+   if(!suntik)return 'tidak-ada-suntikan';
+   var berkas=new File(suntik.bagian,suntik.nama,{type:suntik.tipe,lastModified:Date.now()});
+   suntik=null;
+   if(resolverPicker){
+     var r=resolverPicker; resolverPicker=null;
+     r.resolve([{kind:'file',name:berkas.name,getFile:function(){return Promise.resolve(berkas);}}]);
+     return 'picker-selesai';
+   }
+   var input=inputTerakhir||document.querySelector('input[type=file]');
+   if(!input)return 'input-tidak-ada';
+   try{
+     var dt=new DataTransfer(); dt.items.add(berkas); input.files=dt.files;
+   }catch(e){return 'gagal-set-files:'+e.message;}
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+   input.dispatchEvent(new Event('change',{bubbles:true}));
+   return 'tersuntik:'+berkas.name+':'+berkas.size;
+ };
+ window.__msBatalSuntik=function(){
+   suntik=null;
+   if(resolverPicker){var r=resolverPicker;resolverPicker=null;
+     try{r.reject(new DOMException('Dibatalkan','AbortError'));}catch(e){r.reject(new Error('Dibatalkan'));}}
+ };
+ function urlUnggahan(u){return /upload|attachment|media|files?\\b|unggah/i.test(String(u||''));}
+ var openAsli=XMLHttpRequest.prototype.open, sendAsli=XMLHttpRequest.prototype.send;
+ XMLHttpRequest.prototype.open=function(m,u){this.__msUrl=u;return openAsli.apply(this,arguments);};
+ XMLHttpRequest.prototype.send=function(body){
+   var xhr=this, pantau=(body instanceof FormData)||urlUnggahan(xhr.__msUrl);
+   if(pantau){
+     lapor({jenis:'progres',persen:0});
+     try{xhr.upload.addEventListener('progress',function(ev){
+       if(ev.lengthComputable)lapor({jenis:'progres',persen:Math.round(ev.loaded*100/ev.total)});
+     });}catch(e){}
+     xhr.addEventListener('load',function(){
+       if(xhr.status>=200&&xhr.status<300)lapor({jenis:'selesai'});
+       else lapor({jenis:'gagal',alasan:'Server menolak unggahan (HTTP '+xhr.status+')'});
+     });
+     xhr.addEventListener('error',function(){lapor({jenis:'gagal',alasan:'Jaringan putus saat mengunggah — periksa VPN/koneksi'});});
+     xhr.addEventListener('timeout',function(){lapor({jenis:'gagal',alasan:'Unggahan kehabisan waktu — jaringan/VPN lambat'});});
+   }
+   return sendAsli.apply(this,arguments);
+ };
+ if(window.fetch){
+   var fetchAsli=window.fetch.bind(window);
+   window.fetch=function(input,init){
+     var url=(typeof input==='string')?input:(input&&input.url);
+     var pantau=(init&&init.body instanceof FormData)||urlUnggahan(url);
+     if(pantau)lapor({jenis:'progres',persen:-1});
+     var janji=fetchAsli(input,init);
+     if(pantau){
+       janji.then(function(r){
+         if(r.ok)lapor({jenis:'selesai'});
+         else lapor({jenis:'gagal',alasan:'Server menolak unggahan (HTTP '+r.status+')'});
+       }).catch(function(e){lapor({jenis:'gagal',alasan:'Jaringan putus saat mengunggah: '+e.message});});
+     }
+     return janji;
+   };
+ }
 })();
 """
 
@@ -329,6 +426,7 @@ func pasangSemuaSkrip(_ ucc: WKUserContentController, adaHandler: Bool) {
         ucc.addUserScript(WKUserScript(source: skripGambar, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         ucc.addUserScript(WKUserScript(source: skripUnduhan, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         ucc.addUserScript(WKUserScript(source: skripBalasan, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        ucc.addUserScript(WKUserScript(source: skripUnggahan, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 }
 
@@ -341,6 +439,7 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
         cfg.userContentController.add(h, name: "unduhan")
         cfg.userContentController.add(h, name: "gambar")
         cfg.userContentController.add(h, name: "balasan")
+        cfg.userContentController.add(h, name: "unggahan")
     }
     pasangSemuaSkrip(cfg.userContentController, adaHandler: handlerUnduhan != nil)
     let wv = WKWebView(frame: .zero, configuration: cfg)
@@ -395,6 +494,9 @@ final class SesiWeb: ObservableObject {
     @Published var gambarDiketuk: String?
     @Published var bisaKembali = false
     @Published var statusUnduhan = ""
+    @Published var statusUnggahan = ""
+    @Published var unggahanGagal = false
+    @Published var progresUnggahan: Double = -1
     @Published var berkasUnduhan: URL?
     @Published var tampilBagikan = false
     @Published var sesiHabis = false
@@ -449,7 +551,7 @@ struct WebAkunView: UIViewRepresentable {
         return wv
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-    final class Koordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding {
+    final class Koordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         private var rakitan: [String: (nama: String, handle: FileHandle, url: URL, terima: Int, total: Int)] = [:]
         private var namaUnduhan: [ObjectIdentifier: String] = [:]
         static func folderUnduhan() -> URL {
@@ -674,6 +776,135 @@ struct WebAkunView: UIViewRepresentable {
                 NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: teks, akunId: sesi.akun.id)
             }
         }
+
+        // MARK: - Pemilih lampiran native (Foto/File/Kamera)
+        // Berkas disuntikkan ke webview SESI INI saja (data store akun
+        // ini), berpotongan 256 KB supaya file besar tidak macet.
+        private var berkasUnggahanTerakhir: (nama: String, tipe: String, data: Data)?
+        private var pemilihFoto: PHPickerViewController?
+        private var pemilihDokumen: UIDocumentPickerViewController?
+        private var pemilihKamera: UIImagePickerController?
+        private var presenterUnggahan: UIViewController? {
+            var vc = sesi.webView?.window?.rootViewController
+            while let atas = vc?.presentedViewController { vc = atas }
+            return vc
+        }
+        func tampilkanPilihanUnggahan(accept: String, multiple: Bool) {
+            DispatchQueue.main.async {
+                guard let presenter = self.presenterUnggahan else { return }
+                let lembar = UIAlertController(title: "Lampirkan ke sesi \(self.sesi.akun.nama)",
+                                               message: nil, preferredStyle: .actionSheet)
+                lembar.addAction(UIAlertAction(title: "Foto / Video", style: .default) { _ in
+                    self.pilihFoto(multiple: multiple)
+                })
+                lembar.addAction(UIAlertAction(title: "File", style: .default) { _ in
+                    self.pilihDokumen(multiple: multiple)
+                })
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    lembar.addAction(UIAlertAction(title: "Kamera", style: .default) { _ in
+                        self.pilihKamera()
+                    })
+                }
+                lembar.addAction(UIAlertAction(title: "Batal", style: .cancel) { _ in
+                    self.sesi.webView?.evaluateJavaScript("window.__msBatalSuntik && window.__msBatalSuntik()")
+                })
+                if let pop = lembar.popoverPresentationController, let wv = self.sesi.webView {
+                    pop.sourceView = wv
+                    pop.sourceRect = CGRect(x: wv.bounds.midX, y: wv.bounds.maxY - 60, width: 1, height: 1)
+                }
+                presenter.present(lembar, animated: true)
+            }
+        }
+        func pilihFoto(multiple: Bool) {
+            var cfg = PHPickerConfiguration(photoLibrary: .shared())
+            cfg.filter = .any(of: [.images, .videos])
+            cfg.selectionLimit = multiple ? 5 : 1
+            let picker = PHPickerViewController(configuration: cfg)
+            picker.delegate = self
+            pemilihFoto = picker
+            presenterUnggahan?.present(picker, animated: true)
+        }
+        func pilihDokumen(multiple: Bool) {
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+            picker.allowsMultipleSelection = multiple
+            picker.delegate = self
+            pemilihDokumen = picker
+            presenterUnggahan?.present(picker, animated: true)
+        }
+        func pilihKamera() {
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.delegate = self
+            pemilihKamera = picker
+            presenterUnggahan?.present(picker, animated: true)
+        }
+        /// Suntik berkas ke halaman sesi ini berpotongan; status progres
+        /// tampil, gagal tampil alasan (tombol Coba lagi menyuntik ulang
+        /// berkas yang sama tanpa memilih ulang).
+        func suntikBerkas(nama: String, tipe: String, data: Data) {
+            berkasUnggahanTerakhir = (nama, tipe, data)
+            guard let wv = sesi.webView else { return }
+            if data.count > 100 * 1024 * 1024 {
+                sesi.statusUnggahan = "Gagal mengunggah: \(nama) lebih dari 100 MB, terlalu besar untuk lampiran"
+                sesi.unggahanGagal = true
+                return
+            }
+            PenjagaLatar.bersama.mulai("unggahan-\(sesi.akun.id.uuidString)")
+            sesi.unggahanGagal = false
+            sesi.progresUnggahan = 0
+            sesi.statusUnggahan = "Menyiapkan \(nama) (\(data.count / 1024) KB)…"
+            func jsonStr(_ t: String) -> String {
+                (try? JSONSerialization.data(withJSONObject: [t]))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                    .map { String($0.dropFirst().dropLast()) } ?? "\"\""
+            }
+            wv.evaluateJavaScript("window.__msMulaiSuntik(\(jsonStr(nama)),\(jsonStr(tipe)))") { _, _ in
+                let ukuranPotong = 256 * 1024
+                var offset = 0
+                func kirimPotong() {
+                    if offset >= data.count {
+                        wv.evaluateJavaScript("window.__msSelesaiSuntik()") { hasil, err in
+                            let r = (hasil as? String) ?? "gagal: \(err?.localizedDescription ?? "?")"
+                            CatatUji.tulis("suntik berkas \(nama): \(r)")
+                            DispatchQueue.main.async {
+                                if r.hasPrefix("tersuntik") || r == "picker-selesai" {
+                                    self.sesi.statusUnggahan = "Lampiran \(nama) siap — mengunggah…"
+                                    self.sesi.progresUnggahan = -1
+                                } else {
+                                    self.sesi.statusUnggahan = "Gagal mengunggah \(nama): \(r) — buka composer lalu Coba lagi"
+                                    self.sesi.unggahanGagal = true
+                                    PenjagaLatar.bersama.selesai("unggahan-\(self.sesi.akun.id.uuidString)")
+                                }
+                            }
+                        }
+                        return
+                    }
+                    let akhir = min(offset + ukuranPotong, data.count)
+                    let b64 = data.subdata(in: offset..<akhir).base64EncodedString()
+                    offset = akhir
+                    DispatchQueue.main.async {
+                        self.sesi.progresUnggahan = Double(offset) * 100 / Double(max(1, data.count))
+                        self.sesi.statusUnggahan = "Menyiapkan \(nama)… \(Int(self.sesi.progresUnggahan))%"
+                    }
+                    wv.evaluateJavaScript("window.__msPotonganSuntik('\(b64)')") { _, _ in kirimPotong() }
+                }
+                kirimPotong()
+            }
+        }
+        func cobaLagiUnggahan() {
+            guard let b = berkasUnggahanTerakhir else {
+                sesi.statusUnggahan = "Tidak ada berkas untuk dicoba lagi — pilih lampiran dulu"
+                return
+            }
+            suntikBerkas(nama: b.nama, tipe: b.tipe, data: b.data)
+        }
+        // Kamera/mikrofon di halaman sesi (tombol suara/call muse.ai):
+        // tanpa delegate ini WebKit menolak diam-diam.
+        func webView(_ w: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            decisionHandler(.grant)
+        }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
             if m.name == "balasan" {
                 guard let d = m.body as? [String: Any] else { return }
@@ -687,6 +918,42 @@ struct WebAkunView: UIViewRepresentable {
             if m.name == "gambar" {
                 if let d = m.body as? [String: Any], let src = d["src"] as? String {
                     DispatchQueue.main.async { self.sesi.gambarDiketuk = src }
+                }
+                return
+            }
+            if m.name == "unggahan" {
+                guard let d = m.body as? [String: Any], let jenis = d["jenis"] as? String else { return }
+                switch jenis {
+                case "pilih":
+                    tampilkanPilihanUnggahan(accept: (d["accept"] as? String) ?? "",
+                                             multiple: (d["multiple"] as? Bool) ?? false)
+                case "progres":
+                    let persen = (d["persen"] as? NSNumber)?.doubleValue ?? -1
+                    DispatchQueue.main.async {
+                        self.sesi.unggahanGagal = false
+                        self.sesi.progresUnggahan = persen
+                        self.sesi.statusUnggahan = persen >= 0
+                            ? "Mengunggah lampiran… \(Int(persen))%"
+                            : "Mengunggah lampiran…"
+                    }
+                    PenjagaLatar.bersama.mulai("unggahan-\(sesi.akun.id.uuidString)")
+                case "selesai":
+                    DispatchQueue.main.async {
+                        self.sesi.progresUnggahan = 100
+                        self.sesi.statusUnggahan = "Lampiran terkirim"
+                        self.sesi.unggahanGagal = false
+                    }
+                    PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
+                    CatatUji.tulis("unggahan selesai akun=\(sesi.akun.nama)")
+                case "gagal":
+                    let alasan = (d["alasan"] as? String) ?? "alasan tidak diketahui"
+                    DispatchQueue.main.async {
+                        self.sesi.statusUnggahan = "Gagal mengunggah: \(alasan)"
+                        self.sesi.unggahanGagal = true
+                    }
+                    PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
+                    CatatUji.tulis("unggahan gagal: \(alasan)")
+                default: break
                 }
                 return
             }
@@ -718,6 +985,63 @@ struct WebAkunView: UIViewRepresentable {
                 lapor("Gagal mengunduh: \((d["alasan"] as? String) ?? "alasan tidak diketahui")")
             default: break
             }
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true); pemilihFoto = nil
+            guard let hasil = results.first else {
+                sesi.webView?.evaluateJavaScript("window.__msBatalSuntik && window.__msBatalSuntik()")
+                return
+            }
+            let provider = hasil.itemProvider
+            let tipeId = provider.registeredTypeIdentifiers.first ?? UTType.data.identifier
+            let ut = UTType(tipeId)
+            let nama = "lampiran-\(Int(Date().timeIntervalSince1970)).\(ut?.preferredFilenameExtension ?? "bin")"
+            let mime = ut?.preferredMIMEType ?? "application/octet-stream"
+            sesi.statusUnggahan = "Membaca foto/video pilihan…"
+            provider.loadDataRepresentation(forTypeIdentifier: tipeId) { [weak self] data, err in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let data {
+                        self.suntikBerkas(nama: nama, tipe: mime, data: data)
+                    } else {
+                        self.sesi.statusUnggahan = "Gagal membaca foto: \(err?.localizedDescription ?? "tidak diketahui")"
+                        self.sesi.unggahanGagal = true
+                    }
+                }
+            }
+        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            pemilihDokumen = nil
+            guard let url = urls.first else { return }
+            let akses = url.startAccessingSecurityScopedResource()
+            defer { if akses { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                suntikBerkas(nama: url.lastPathComponent, tipe: mime, data: data)
+            } catch {
+                sesi.statusUnggahan = "Gagal membaca file: \(error.localizedDescription)"
+                sesi.unggahanGagal = true
+            }
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            pemilihDokumen = nil
+            sesi.webView?.evaluateJavaScript("window.__msBatalSuntik && window.__msBatalSuntik()")
+        }
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            picker.dismiss(animated: true); pemilihKamera = nil
+            if let img = info[.originalImage] as? UIImage, let data = img.jpegData(compressionQuality: 0.85) {
+                suntikBerkas(nama: "kamera-\(Int(Date().timeIntervalSince1970)).jpg", tipe: "image/jpeg", data: data)
+            } else {
+                sesi.statusUnggahan = "Gagal mengambil foto kamera"
+                sesi.unggahanGagal = true
+            }
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            picker.dismiss(animated: true); pemilihKamera = nil
+            sesi.webView?.evaluateJavaScript("window.__msBatalSuntik && window.__msBatalSuntik()")
         }
         func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if let u = a.request.url, a.targetFrame?.isMainFrame != false {

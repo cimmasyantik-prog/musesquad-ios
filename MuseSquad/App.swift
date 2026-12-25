@@ -198,6 +198,17 @@ struct UjiOAuthView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                         sesi.koordinator?.mulaiPantauBalasan(prompt: "halo uji notifikasi")
                     }
+                case "unggahan":
+                    // Bukti unggahan: halaman lokal dgn input file,
+                    // berkas 600 KB disuntik berpotongan, halaman
+                    // mengunggah FormData ke server lokal runner.
+                    wv.stopLoading()
+                    wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Uji unggahan</h1><input type=file id=f><p id=st>menunggu</p><script>document.getElementById('f').addEventListener('change',function(e){var berkas=e.target.files[0];document.getElementById('st').textContent='berkas:'+berkas.name+':'+berkas.size;var fd=new FormData();fd.append('file',berkas);fetch('/upload',{method:'POST',body:fd}).then(function(r){document.getElementById('st').textContent+=' upload-http:'+r.status;});});</script></body></html>",
+                                      baseURL: URL(string: "http://127.0.0.1:8765/"))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        let data = Data(repeating: 65, count: 600 * 1024)
+                        sesi.koordinator?.suntikBerkas(nama: "uji-unggahan.txt", tipe: "text/plain", data: data)
+                    }
                 case "connect-asli":
                     wv.load(URLRequest(url: URL(string: "https://muse.ai/")!))
                 case "popup":
