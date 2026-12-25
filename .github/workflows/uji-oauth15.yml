@@ -43,11 +43,17 @@ jobs:
           PYEOF
           python3 /tmp/redirect.py &
           sleep 1
+          xcrun simctl privacy booted grant notifications com.cimma.musesquad || echo "grant notifications tidak didukung simctl ini"
           for MODE in ${{ inputs.modes }}; do
             xcrun simctl terminate booted com.cimma.musesquad || true
             sleep 2
             xcrun simctl launch booted com.cimma.musesquad -ujiOAuth "$MODE"
-            if [ "$MODE" = "akun-asli" ]; then sleep 150; else sleep 18; fi
+            if [ "$MODE" = "akun-asli" ]; then sleep 150;
+            elif [ "$MODE" = "notifikasi" ]; then
+              sleep 10
+              xcrun simctl launch booted com.apple.Preferences || true
+              sleep 8
+            else sleep 18; fi
             xcrun simctl io booted screenshot "hasil-uji/uji-$MODE.png"
             echo "screenshot $MODE selesai"
           done

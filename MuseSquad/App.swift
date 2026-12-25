@@ -179,6 +179,25 @@ struct UjiOAuthView: View {
                     // Login akun uji muse14 (OTP dari inbox tmail, tidak
                     // dicetak) lalu ketuk kartu Hubungkan Gmail asli.
                     UjiAkunAsli.jalankan(wv)
+                case "notifikasi":
+                    // Bukti notifikasi: izin + uji terjadwal + deteksi
+                    // balasan sesi langsung (polling native + penjaga
+                    // latar) pada halaman lokal berisi prompt+balasan.
+                    NotifikasiLokal.bersama.mintaIzin { ok in
+                        CatatUji.tulis("uji notifikasi izin ok=\(ok)")
+                        NotifikasiLokal.bersama.statusRinci { teks, _ in
+                            CatatUji.tulis("uji notifikasi status: \(teks)")
+                        }
+                    }
+                    NotifikasiLokal.bersama.kirim(judul: "UjiOAuth",
+                        isi: "Banner uji notifikasi — tahan untuk Balas",
+                        akunId: sesi.akun.id, jedaDetik: 6)
+                    wv.stopLoading()
+                    wv.loadHTMLString("<html><body style='background:#111;color:#fff'><main><p>halo uji notifikasi</p><p>Siap Bos, ini balasan uji yang cukup panjang untuk terdeteksi stabil oleh pemantau native.</p></main></body></html>",
+                                      baseURL: URL(string: "https://muse.ai/"))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        sesi.koordinator?.mulaiPantauBalasan(prompt: "halo uji notifikasi")
+                    }
                 case "connect-asli":
                     wv.load(URLRequest(url: URL(string: "https://muse.ai/")!))
                 case "popup":

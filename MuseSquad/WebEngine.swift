@@ -102,8 +102,26 @@ let skripBalasan = """
    if(!ta)return '';
    return (ta.value!==undefined?ta.value:ta.innerText||'').trim();
  }
+ window.__msAmbilBalasan=function(prompt){
+   var main=document.querySelector('main')||document.body;
+   var t=main.innerText||'';
+   var i=t.lastIndexOf(prompt);
+   if(i<0)return JSON.stringify({teks:'',berhenti:false});
+   var s=t.substring(i+prompt.length);
+   var buang=['Message','Pesan','Chatbericht','Chats','Call','Invite','Connected','See all','Yesterday','Today','Search memory'];
+   s=s.split('\n').filter(function(l){var x=l.trim();if(!x)return false;
+     for(var k=0;k<buang.length;k++){if(x===buang[k]||x.indexOf('scheduled task')>=0)return false;}
+     return true;}).join('\n').trim();
+   var berhenti=[...document.querySelectorAll('button')].some(function(b){
+     return /stop|berhenti/i.test(b.getAttribute('aria-label')||'');});
+   return JSON.stringify({teks:s.slice(0,300),berhenti:berhenti});
+ };
  function mulai(prompt){
    if(!prompt||prompt.length<2)return;
+   // Beri tahu native SEGERA: native menyalakan penjaga latar (iOS
+   // membekukan aplikasi di latar, timer JS ini ikut mati) dan memolling
+   // __msAmbilBalasan dari native tiap 3 detik.
+   try{window.webkit.messageHandlers.balasan.postMessage({jenis:'mulai',prompt:prompt});}catch(e){}
    if(pantau)clearInterval(pantau.timer);
    var keadaan={prompt:prompt,terakhir:'',stabil:0,awal:Date.now()};
    keadaan.timer=setInterval(function(){
@@ -124,7 +142,7 @@ let skripBalasan = """
      else{keadaan.terakhir=s;keadaan.stabil=0;}
      if(keadaan.stabil>=3){
        clearInterval(keadaan.timer);pantau=null;
-       try{window.webkit.messageHandlers.balasan.postMessage({teks:s.slice(0,300)});}catch(e){}
+       try{window.webkit.messageHandlers.balasan.postMessage({jenis:'selesai',teks:s.slice(0,300)});}catch(e){}
      }
    },1500);
    pantau=keadaan;
@@ -599,10 +617,70 @@ struct WebAkunView: UIViewRepresentable {
                 }
             }
         }
+
+        // MARK: - Pantau balasan sesi langsung dari native
+        // Timer JS di webview mati saat aplikasi di latar (dibekukan iOS),
+        // jadi native yang memolling isi halaman tiap 3 detik selagi
+        // PenjagaLatar menjaga aplikasi hidup. Begitu balasan tumbuh,
+        // stabil 3x baca, dan tombol berhenti hilang: banner dikirim
+        // (tampil hanya di luar aplikasi, aturan willPresent).
+        private var promptPantau: String?
+        private var teksPantauTerakhir = ""
+        private var stabilPantau = 0
+        private var tokenPantau = 0
+        private var sudahKirimBalasan = false
+        func mulaiPantauBalasan(prompt: String) {
+            tokenPantau += 1
+            let token = tokenPantau
+            promptPantau = prompt; teksPantauTerakhir = ""; stabilPantau = 0; sudahKirimBalasan = false
+            PenjagaLatar.bersama.mulai("sesi-\(sesi.akun.id.uuidString)")
+            CatatUji.tulis("pantau balasan mulai akun=\(sesi.akun.nama)")
+            pollBalasan(token: token, sisa: 200)
+        }
+        private func pollBalasan(token: Int, sisa: Int) {
+            guard token == tokenPantau, let prompt = promptPantau else { return }
+            if sisa <= 0 { selesaiPantauBalasan(teks: nil); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, token == self.tokenPantau, let wv = self.sesi.webView else { return }
+                let promptJSON = (try? JSONSerialization.data(withJSONObject: [prompt]))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+                wv.evaluateJavaScript("window.__msAmbilBalasan ? window.__msAmbilBalasan(\(promptJSON)[0]) : ''") { hasil, _ in
+                    guard token == self.tokenPantau else { return }
+                    var teks = ""; var berhenti = false
+                    if let str = hasil as? String, let data = str.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        teks = (obj["teks"] as? String) ?? ""
+                        berhenti = (obj["berhenti"] as? Bool) ?? false
+                    }
+                    let berpikir = teks.range(of: "thinking|berpikir", options: [.regularExpression, .caseInsensitive]) != nil && teks.count < 40
+                    if teks.count >= 10, !berhenti, !berpikir {
+                        if teks == self.teksPantauTerakhir { self.stabilPantau += 1 }
+                        else { self.teksPantauTerakhir = teks; self.stabilPantau = 0 }
+                        if self.stabilPantau >= 3 {
+                            self.selesaiPantauBalasan(teks: teks); return
+                        }
+                    } else { self.stabilPantau = 0 }
+                    self.pollBalasan(token: token, sisa: sisa - 1)
+                }
+            }
+        }
+        func selesaiPantauBalasan(teks: String?) {
+            tokenPantau += 1
+            promptPantau = nil
+            PenjagaLatar.bersama.selesai("sesi-\(sesi.akun.id.uuidString)")
+            if let teks, !teks.isEmpty, !sudahKirimBalasan {
+                sudahKirimBalasan = true
+                CatatUji.tulis("pantau balasan selesai akun=\(sesi.akun.nama) panjang=\(teks.count)")
+                NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: teks, akunId: sesi.akun.id)
+            }
+        }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
             if m.name == "balasan" {
-                if let d = m.body as? [String: Any], let teks = d["teks"] as? String, !teks.isEmpty {
-                    NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: teks, akunId: sesi.akun.id)
+                guard let d = m.body as? [String: Any] else { return }
+                if (d["jenis"] as? String) == "mulai", let prompt = d["prompt"] as? String {
+                    mulaiPantauBalasan(prompt: prompt)
+                } else if let teks = d["teks"] as? String, !teks.isEmpty {
+                    selesaiPantauBalasan(teks: teks)
                 }
                 return
             }
@@ -861,12 +939,14 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var selesaiMuat: (() -> Void)?
     func kirim(akun: Akun, prompt: String, batasDetik: Double = 150, stabilPerlu: Int = 3, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
+        PenjagaLatar.bersama.mulai("talk-\(akun.id.uuidString)")
         var tugasLatar: UIBackgroundTaskIdentifier = .invalid
         tugasLatar = UIApplication.shared.beginBackgroundTask(withName: "talk-\(akun.nama)") {
             if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
         }
         let selesaiAsli = selesai
         let selesai: (Result<String, Error>) -> Void = { hasil in
+            PenjagaLatar.bersama.selesai("talk-\(akun.id.uuidString)")
             selesaiAsli(hasil)
             if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
         }
