@@ -24,11 +24,11 @@ final class NotifikasiLokal: NSObject, UNUserNotificationCenterDelegate {
             DispatchQueue.main.async { cb(s.authorizationStatus) }
         }
     }
-    /// Kirim banner. Hanya saat aplikasi tidak di depan, supaya tidak
-    /// mengganggu saat pengguna sedang melihat layarnya sendiri.
+    /// Kirim banner selalu (depan maupun latar): willPresent menampilkan
+    /// banner+suara+badge. Dulu banner ditahan saat aplikasi di depan,
+    /// sehingga pengguna tidak pernah melihat notifikasi masuk.
     func kirim(judul: String, isi: String, akunId: UUID? = nil, paksa: Bool = false) {
         DispatchQueue.main.async {
-            if !paksa && UIApplication.shared.applicationState == .active { return }
             let konten = UNMutableNotificationContent()
             konten.title = judul
             konten.body = String(isi.prefix(180))

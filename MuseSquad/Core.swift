@@ -48,12 +48,10 @@ struct RegionSnapshot: Equatable {
     var zona: String
     var bahasa: String
     var kunci: String { "\(kode)|\(zona)|\(bahasa)" }
-    var localeBCP47: String { bahasa.replacingOccurrences(of: "_", with: "-") }
-    var daftarBahasa: [String] {
-        let utama = localeBCP47
-        let dasar = String(utama.prefix(2))
-        return utama == dasar ? [utama, "en"] : [utama, dasar, "en"]
-    }
+    var localeBCP47: String { "id-ID" }
+    /// Bahasa halaman DIKUNCI Indonesia (id-ID) walau region/zona mengikuti
+    /// VPN (mis. Belanda): UI muse.ai tetap Indonesia, bukan Belanda.
+    var daftarBahasa: [String] { ["id-ID", "id", "en"] }
     var acceptLanguage: String {
         let d = daftarBahasa
         return d.enumerated().map { i, b in i == 0 ? b : "\(b);q=0.\(10 - i)" }.joined(separator: ",")
@@ -76,7 +74,7 @@ final class RegionOtomatis: ObservableObject {
               let zona = d.string(forKey: "ms.region.zona"),
               let bahasa = d.string(forKey: "ms.region.bahasa"),
               !kode.isEmpty, !zona.isEmpty, !bahasa.isEmpty else { return nil }
-        return RegionSnapshot(kode: kode, zona: zona, bahasa: bahasa)
+        return RegionSnapshot(kode: kode, zona: zona, bahasa: "id_ID")
     }()
     private let monitor = NWPathMonitor()
     private let antre = DispatchQueue(label: "region.monitor")
@@ -208,11 +206,12 @@ final class RegionOtomatis: ObservableObject {
                 self.kodeNegara = kode
                 self.negara = Locale(identifier: "id_ID").localizedString(forRegionCode: kode) ?? kode
                 if let m = Self.selaras(kode: kode) {
-                    self.zonaWaktu = m.zona; self.bahasa = m.bahasa
+                    self.zonaWaktu = m.zona
                 } else {
-                    // Negara di luar peta: jujur pakai perangkat, tetap satu paket berlabel.
-                    self.zonaWaktu = TimeZone.current.identifier; self.bahasa = Locale.current.identifier
+                    self.zonaWaktu = TimeZone.current.identifier
                 }
+                // Region+zona ikut VPN, bahasa halaman tetap Indonesia.
+                self.bahasa = "id_ID"
                 self.terdeteksi = true
                 let potret = RegionSnapshot(kode: kode, zona: self.zonaWaktu, bahasa: self.bahasa)
                 if Self.terkini != potret {

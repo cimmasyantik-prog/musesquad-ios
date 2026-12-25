@@ -1,5 +1,5 @@
 {
  "version": "1.0.7",
- "notes": "Tombol refresh sesi dipindah ke header aplikasi di samping pill dropdown ganti sesi, tidak lagi melayang di atas halaman muse.ai sehingga tidak menutupi ikon call kanan atas.",
+ "notes": "Tombol refresh sesi dipindah ke header di samping pill dropdown, tidak menutupi ikon call muse.ai. Region dan zona waktu semua sesi mengikuti VPN aktif iPhone (mis. Belanda Europe/Amsterdam), bahasa halaman tetap Indonesia id-ID. Notifikasi diperbaiki: banner tampil depan/latar dan balasan sesi langsung terdeteksi, bukan hanya Talk.",
  "ipaUrl": "https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.7/MuseSquad-v1.0.7-unsigned.ipa"
 }

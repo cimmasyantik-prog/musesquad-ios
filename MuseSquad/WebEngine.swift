@@ -68,6 +68,62 @@ let skripUnduhan = """
 })();
 """
 
+
+/// Deteksi balasan sesi langsung (bukan Talk): saat pengguna mengirim pesan
+/// di sesi, pantau teks sesudah prompt-nya; begitu balasan tumbuh lalu stabil
+/// dan tombol berhenti hilang, laporkan ke native untuk banner notifikasi.
+/// Tanpa ini notifikasi hanya datang dari Talk/cek token/unduhan, bukan dari
+/// sesi yang sedang menjawab — penyebab "notifikasi tidak ada masuk".
+let skripBalasan = """
+(function(){
+ if(window.__msBalasan)return; window.__msBalasan=true;
+ var pantau=null;
+ function teksComposer(){
+   var ta=document.querySelector('textarea')||document.querySelector('[contenteditable="true"]');
+   if(!ta)return '';
+   return (ta.value!==undefined?ta.value:ta.innerText||'').trim();
+ }
+ function mulai(prompt){
+   if(!prompt||prompt.length<2)return;
+   if(pantau)clearInterval(pantau.timer);
+   var keadaan={prompt:prompt,terakhir:'',stabil:0,awal:Date.now()};
+   keadaan.timer=setInterval(function(){
+     if(Date.now()-keadaan.awal>600000){clearInterval(keadaan.timer);pantau=null;return;}
+     var main=document.querySelector('main')||document.body;
+     var t=main.innerText||'';
+     var i=t.lastIndexOf(keadaan.prompt);
+     if(i<0)return;
+     var s=t.substring(i+keadaan.prompt.length);
+     var buang=['Message','Pesan','Chatbericht','Chats','Call','Invite','Connected','See all','Yesterday','Today','Search memory'];
+     s=s.split('\\n').filter(function(l){var x=l.trim();if(!x)return false;
+       for(var k=0;k<buang.length;k++){if(x===buang[k]||x.indexOf('scheduled task')>=0)return false;}
+       return true;}).join('\\n').trim();
+     var berhenti=[...document.querySelectorAll('button')].some(function(b){
+       return /stop|berhenti/i.test(b.getAttribute('aria-label')||'');});
+     if(s.length<10||berhenti||/thinking|berpikir/i.test(s)&&s.length<40){keadaan.stabil=0;return;}
+     if(s===keadaan.terakhir){keadaan.stabil++;}
+     else{keadaan.terakhir=s;keadaan.stabil=0;}
+     if(keadaan.stabil>=3){
+       clearInterval(keadaan.timer);pantau=null;
+       try{window.webkit.messageHandlers.balasan.postMessage({teks:s.slice(0,300)});}catch(e){}
+     }
+   },1500);
+   pantau=keadaan;
+ }
+ document.addEventListener('keydown',function(ev){
+   if(ev.key==='Enter'&&!ev.shiftKey){
+     var ta=ev.target;
+     if(ta&&(ta.tagName==='TEXTAREA'||ta.isContentEditable))mulai(teksComposer());
+   }
+ },true);
+ document.addEventListener('click',function(ev){
+   var b=ev.target&&ev.target.closest?ev.target.closest('button'):null;
+   if(!b)return;
+   if(/send|kirim/i.test(b.getAttribute('aria-label')||''))mulai(teksComposer());
+ },true);
+})();
+"""
+
 /// Skrip region document-start: halaman membaca zona waktu/bahasa region
 /// jaringan (mis. Europe/Amsterdam + nl-NL saat VPN Belanda), bukan zona
 /// perangkat (Asia/Makassar). Menimpa Intl.DateTimeFormat (resolvedOptions
@@ -235,6 +291,7 @@ func pasangSemuaSkrip(_ ucc: WKUserContentController, adaHandler: Bool) {
     if adaHandler {
         ucc.addUserScript(WKUserScript(source: skripGambar, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         ucc.addUserScript(WKUserScript(source: skripUnduhan, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(source: skripBalasan, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 }
 
@@ -245,6 +302,7 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
     if let h = handlerUnduhan {
         cfg.userContentController.add(h, name: "unduhan")
         cfg.userContentController.add(h, name: "gambar")
+        cfg.userContentController.add(h, name: "balasan")
     }
     pasangSemuaSkrip(cfg.userContentController, adaHandler: handlerUnduhan != nil)
     let wv = WKWebView(frame: .zero, configuration: cfg)
@@ -363,6 +421,12 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            if m.name == "balasan" {
+                if let d = m.body as? [String: Any], let teks = d["teks"] as? String, !teks.isEmpty {
+                    NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: teks, akunId: sesi.akun.id)
+                }
+                return
+            }
             if m.name == "gambar" {
                 if let d = m.body as? [String: Any], let src = d["src"] as? String {
                     DispatchQueue.main.async { self.sesi.gambarDiketuk = src }

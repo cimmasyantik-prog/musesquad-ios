@@ -97,7 +97,7 @@ struct LainnyaView: View {
                         Kartu { VStack(alignment: .leading, spacing: 10) {
                             Text("Region & Waktu").font(.headline).foregroundColor(.white)
                             StripRegion()
-                            Text("Negara, zona waktu, dan bahasa selaras mengikuti IP keluar jaringan HP ini, termasuk VPN HP sendiri. Semua sesi akun dan Talk ikut region ini — zona waktu dan bahasa yang dibaca halaman mengikuti VPN, bukan perangkat — dan dimuat ulang otomatis saat VPN/jaringan ganti negara. Negara IP tetap dari VPN HP; region akun di server Muse tidak berubah.")
+                            Text("Negara dan zona waktu mengikuti IP keluar jaringan HP ini, termasuk VPN HP sendiri (mis. VPN Belanda = Europe/Amsterdam). Bahasa halaman tetap Indonesia (id-ID) walau region Belanda. Semua sesi terbuka dan Talk ikut region VPN aktif dan dimuat ulang otomatis saat VPN/jaringan ganti negara. Negara IP tetap dari VPN HP; region akun di server Muse tidak berubah.")
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
                         } }
                         Kartu { VStack(alignment: .leading, spacing: 10) {
