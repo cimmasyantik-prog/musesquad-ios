@@ -133,14 +133,72 @@ struct AkunView: View {
     }
 }
 
+/// Pill header akun aktif; mengobservasi SesiWeb-nya supaya
+/// titik status + label berubah mengikuti probe koneksi
+/// (Bekerja kuning, Menyambung ulang kuning, Terputus merah).
+struct PillAkunAktif: View {
+    let akun: Akun
+    @ObservedObject var sesi: SesiWeb
+    let dropdownTerbuka: Bool
+    let gradien: LinearGradient
+    let statusCadangan: String
+    let ketuk: () -> Void
+    var status: String {
+        sesi.statusKoneksi.isEmpty ? statusCadangan : sesi.statusKoneksi
+    }
+    var warna: Color {
+        switch status {
+        case "Menjawab di Talk", "Mengirim…", "Bekerja",
+             "Menyambung ulang…": return .yellow
+        case "Sesi habis", "Gagal", "Terputus",
+             "Terputus (offline)": return .red
+        case "Terhubung": return .green
+        default: return .gray
+        }
+    }
+    var body: some View {
+        Button(action: ketuk) {
+            HStack(spacing: 9) {
+                ZStack(alignment: .bottomTrailing) {
+                    AvatarAkun(nama: akun.nama, ukuran: 34)
+                    Circle().fill(warna)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().stroke(
+                            Color(red: 0.06, green: 0.06, blue: 0.11),
+                            lineWidth: 2))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(akun.nama)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white).lineLimit(1)
+                    Text(sesi.statusKoneksi.isEmpty
+                        ? "Sesi aktif · ketuk untuk ganti"
+                        : "\(sesi.statusKoneksi) · ketuk untuk ganti")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 2)
+                Image(systemName: dropdownTerbuka
+                    ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(dropdownTerbuka
+                ? AnyShapeStyle(gradien)
+                : AnyShapeStyle(Color.white.opacity(0.08)))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct SesiAkunView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var region: RegionOtomatis
     @Environment(\.dismiss) private var tutup
     @State private var akunAktif: Akun
-    /// Sesi aktif diobservasi supaya titik + label status header
-    /// ikut berubah saat probe menemukan terputus/bekerja.
-    @ObservedObject private var sesiAktif: SesiWeb
     /// Akun yang sesinya pernah dibuka di layar ini: webview-nya
     /// tetap bertumpuk hidup di belakang sesi aktif (v1.0.16),
     /// tidak dilepas/dibekukan saat ganti sesi.
@@ -153,14 +211,12 @@ struct SesiAkunView: View {
     init(akunAwal: Akun) {
         _akunAktif = State(initialValue: akunAwal)
         _dibukaIds = State(initialValue: [akunAwal.id])
-        _sesiAktif = ObservedObject(wrappedValue: SesiWeb.untuk(akunAwal))
     }
     /// Ganti sesi: sesi lama tetap hidup di belakang, sesi tujuan
     /// dibangunkan+diprobe supaya langsung tampil kerja.
     func gantiKe(_ akun: Akun) {
         if !dibukaIds.contains(akun.id) { dibukaIds.append(akun.id) }
         akunAktif = akun
-        sesiAktif = SesiWeb.untuk(akun)
         store.tandaiDibuka(akun)
         for id in dibukaIds {
             if let a = store.akunList.first(where: { $0.id == id }) {
@@ -177,32 +233,18 @@ struct SesiAkunView: View {
                         Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                             .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
                     }
-                    // Pill akun aktif: ketuk membuka dropdown ganti sesi.
-                    Button { withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { dropdownTerbuka.toggle() } } label: {
-                        HStack(spacing: 9) {
-                            ZStack(alignment: .bottomTrailing) {
-                                AvatarAkun(nama: akunAktif.nama, ukuran: 34)
-                                Circle().fill(warnaStatus(sesiAktif.statusKoneksi.isEmpty
-                                    ? store.statusTampil(akunAktif) : sesiAktif.statusKoneksi))
-                                    .frame(width: 10, height: 10)
-                                    .overlay(Circle().stroke(Color(red: 0.06, green: 0.06, blue: 0.11), lineWidth: 2))
-                            }
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(akunAktif.nama).font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                                Text(sesiAktif.statusKoneksi.isEmpty
-                                    ? "Sesi aktif · ketuk untuk ganti"
-                                    : "\(sesiAktif.statusKoneksi) · ketuk untuk ganti")
-                                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
-                            }
-                            Spacer(minLength: 2)
-                            Image(systemName: dropdownTerbuka ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 12, weight: .bold)).foregroundColor(.white.opacity(0.85))
+                    // Pill akun aktif: ketuk membuka dropdown ganti
+                    // sesi. Subview mengobservasi sesi aktif supaya
+                    // titik + label status ikut probe koneksi.
+                    PillAkunAktif(akun: akunAktif,
+                                  sesi: SesiWeb.untuk(akunAktif),
+                                  dropdownTerbuka: dropdownTerbuka,
+                                  gradien: store.tema.gradien,
+                                  statusCadangan: store.statusTampil(akunAktif)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                            dropdownTerbuka.toggle()
                         }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(dropdownTerbuka ? AnyShapeStyle(store.tema.gradien) : AnyShapeStyle(Color.white.opacity(0.08)))
-                        .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
                     // Refresh di header aplikasi, BUKAN melayang di atas halaman
                     // web — tidak menutupi ikon call muse.ai kanan atas.
                     // Lampiran native: pemilih Foto/File/Kamera yang
