@@ -78,7 +78,9 @@ struct MuseSquadApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            if CatatUji.aktif {
+            if ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") {
+                UjiGantiSesiView()
+            } else if CatatUji.aktif {
                 UjiOAuthView()
             } else if store.terkunci {
                 KunciView().environmentObject(store)
@@ -344,3 +346,144 @@ enum UjiAkunAsli {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { poll(24) }
     }
 }
+
+
+/// Layar uji ganti sesi khusus simulator (argumen -ujiGantiSesi):
+/// dua sesi lokal (server runner 127.0.0.1:8765) dibuka bergantian
+/// lewat SesiAkunView asli. Bukti terprogram di log:
+/// 1) sesi latar tetap visible + timer jalan selagi sesi lain aktif,
+/// 2) ketikan utuh sesudah kembali,
+/// 3) sesi terputus tanpa draf disambung ulang lembut otomatis
+///    (muatan ke-2 sehat) tanpa refresh manual,
+/// 4) sesi terputus DENGAN ketikan tidak dimuat ulang paksa +
+///    pesan "ketikanmu aman".
+struct UjiGantiSesiView: View {
+    @StateObject private var storeUji: AppStore
+    @StateObject private var regionUji = RegionOtomatis()
+    private let akunA: Akun
+    private let akunB: Akun
+    init() {
+        let store = AppStore()
+        store.akunList = []
+        store.terkunci = false
+        let a = store.tambah(nama: "UjiA")
+        let b = store.tambah(nama: "UjiB")
+        akunA = a; akunB = b
+        SesiWeb.urlAwalUji[a.id] = URL(string: "http://127.0.0.1:8765/uji-a")!
+        SesiWeb.urlAwalUji[b.id] = URL(string: "http://127.0.0.1:8765/uji-b")!
+        _storeUji = StateObject(wrappedValue: store)
+    }
+    var body: some View {
+        SesiAkunView(akunAwal: akunA)
+            .environmentObject(storeUji)
+            .environmentObject(regionUji)
+            .preferredColorScheme(.dark)
+            .onAppear { jalankanUji() }
+    }
+    private func js(_ akun: Akun, _ kode: String, _ selesai: @escaping (String) -> Void) {
+        guard let wv = SesiWeb.untuk(akun).webView else { selesai(""); return }
+        wv.evaluateJavaScript(kode) { hasil, _ in
+            selesai((hasil as? String) ?? "\(hasil ?? "")")
+        }
+    }
+    private func ganti(_ akun: Akun) {
+        NotificationCenter.default.post(
+            name: Notification.Name("ms.ujiGantiSesi"), object: akun.id)
+    }
+    private func jalankanUji() {
+        CatatUji.tulis("UJI-GANTI mulai")
+        // t+8: A termuat, isi ketikan, catat tick.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            self.js(self.akunA, """
+            (function(){var ta=document.querySelector('textarea');
+            if(ta){ta.value='ketikan uji jangan hilang';
+            ta.dispatchEvent(new Event('input',{bubbles:true}));}
+            return 'tick='+(window.__tick||0)+' muatan='+(window.__muatan||0);})()
+            """) { CatatUji.tulis("UJI-GANTI A awal \($0)") }
+        }
+        // t+9: ganti ke B (A jadi latar; B termuat terputus).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9) {
+            CatatUji.tulis("UJI-GANTI ganti ke B")
+            self.ganti(self.akunB)
+        }
+        // t+14 dan t+18: A di latar harus visible + tick maju.
+        var tickLatar1 = -1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 14) {
+            self.js(self.akunA,
+                "'vis='+document.visibilityState+' tick='+(window.__tick||0)") { hasil in
+                CatatUji.tulis("UJI-GANTI A latar1 \(hasil)")
+                if let r = hasil.range(of: "tick=") {
+                    tickLatar1 = Int(hasil[r.upperBound...]) ?? -1
+                }
+                if hasil.contains("vis=visible") {
+                    CatatUji.tulis("UJI-GANTI PASS sesi-latar-visible")
+                } else {
+                    CatatUji.tulis("UJI-GANTI FAIL sesi-latar-visible \(hasil)")
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 18) {
+            self.js(self.akunA, "'tick='+(window.__tick||0)") { hasil in
+                let tick2 = Int(hasil.replacingOccurrences(of: "tick=", with: "")) ?? -1
+                CatatUji.tulis("UJI-GANTI A latar2 tick=\(tick2) sebelumnya=\(tickLatar1)")
+                if tickLatar1 >= 0 && tick2 > tickLatar1 {
+                    CatatUji.tulis("UJI-GANTI PASS timer-latar-jalan")
+                } else {
+                    CatatUji.tulis("UJI-GANTI FAIL timer-latar-jalan")
+                }
+            }
+        }
+        // t+19: kembali ke A; t+21 ketikan harus utuh.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 19) {
+            CatatUji.tulis("UJI-GANTI kembali ke A")
+            self.ganti(self.akunA)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 21) {
+            self.js(self.akunA,
+                "(document.querySelector('textarea')||{}).value||''") { hasil in
+                if hasil.contains("ketikan uji jangan hilang") {
+                    CatatUji.tulis("UJI-GANTI PASS ketikan-utuh")
+                } else {
+                    CatatUji.tulis("UJI-GANTI FAIL ketikan-utuh [\(hasil)]")
+                }
+            }
+            // B harus sudah disambung ulang lembut otomatis
+            // (muatan ke-2 sehat) selagi di latar.
+            self.js(self.akunB,
+                "'muatan='+(window.__muatan||0)+' teks='+(document.body?document.body.innerText.slice(0,80):'')") { hasil in
+                CatatUji.tulis("UJI-GANTI B \(hasil)")
+                if hasil.contains("muatan=2") && hasil.contains("sehat") {
+                    CatatUji.tulis("UJI-GANTI PASS sambung-lembut-otomatis")
+                } else {
+                    CatatUji.tulis("UJI-GANTI FAIL sambung-lembut-otomatis")
+                }
+            }
+        }
+        // t+22: A dibuat terputus DENGAN ketikan -> tidak boleh
+        // dimuat ulang paksa; pesan ketikan aman harus tampil.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 22) {
+            self.js(self.akunA, """
+            (function(){var d=document.createElement('div');
+            d.textContent='Tidak terhubung';document.body.appendChild(d);
+            return 'muatan='+(window.__muatan||0);})()
+            """) { CatatUji.tulis("UJI-GANTI A dibuat terputus \($0)") }
+            SesiWeb.untuk(self.akunA).koordinator?.bangunkanSesi(alasan: "uji-tahan-draf")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            self.js(self.akunA,
+                "'muatan='+(window.__muatan||0)+' draf='+((document.querySelector('textarea')||{}).value||'')") { hasil in
+                let pesan = SesiWeb.untuk(self.akunA).pesanKoneksi
+                CatatUji.tulis("UJI-GANTI A tahan \(hasil) pesan=[\(pesan)]")
+                if hasil.contains("muatan=1")
+                    && hasil.contains("ketikan uji jangan hilang")
+                    && pesan.contains("ketikanmu aman") {
+                    CatatUji.tulis("UJI-GANTI PASS tahan-draf-tidak-reload")
+                } else {
+                    CatatUji.tulis("UJI-GANTI FAIL tahan-draf-tidak-reload")
+                }
+                CatatUji.tulis("UJI-GANTI SELESAI")
+            }
+        }
+    }
+}
+

@@ -138,11 +138,32 @@ struct SesiAkunView: View {
     @EnvironmentObject var region: RegionOtomatis
     @Environment(\.dismiss) private var tutup
     @State private var akunAktif: Akun
+    /// Akun yang sesinya pernah dibuka di layar ini: webview-nya
+    /// tetap bertumpuk hidup di belakang sesi aktif (v1.0.16),
+    /// tidak dilepas/dibekukan saat ganti sesi.
+    @State private var dibukaIds: [UUID]
+    @Environment(\.scenePhase) private var faseAplikasi
     @State private var dropdownTerbuka = false
     @State private var tambah = false
     @State private var namaBaru = ""
     @State private var emailBaru = ""
-    init(akunAwal: Akun) { _akunAktif = State(initialValue: akunAwal) }
+    init(akunAwal: Akun) {
+        _akunAktif = State(initialValue: akunAwal)
+        _dibukaIds = State(initialValue: [akunAwal.id])
+    }
+    /// Ganti sesi: sesi lama tetap hidup di belakang, sesi tujuan
+    /// dibangunkan+diprobe supaya langsung tampil kerja.
+    func gantiKe(_ akun: Akun) {
+        if !dibukaIds.contains(akun.id) { dibukaIds.append(akun.id) }
+        akunAktif = akun
+        store.tandaiDibuka(akun)
+        for id in dibukaIds {
+            if let a = store.akunList.first(where: { $0.id == id }) {
+                SesiWeb.untuk(a).aktifTampil = (id == akun.id)
+            }
+        }
+        SesiWeb.untuk(akun).koordinator?.bangunkanSesi(alasan: "ganti-sesi")
+    }
     var body: some View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
@@ -200,9 +221,21 @@ struct SesiAkunView: View {
                 }
                 .padding(.horizontal, 14).padding(.bottom, 8)
                 .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5) }
-                SesiIsiView(akun: akunAktif)
-                    .id(akunAktif.id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Semua sesi yang pernah dibuka bertumpuk: aktif
+                // di depan (buram menutup), latar tetap hidup di
+                // belakangnya — websocket/timer tidak dibekukan,
+                // ketikan/progres utuh, kembali langsung kerja.
+                ZStack {
+                    ForEach(dibukaIds, id: \.self) { id in
+                        if let akun = store.akunList.first(where: { $0.id == id }) {
+                            SesiIsiView(akun: akun, aktif: id == akunAktif.id)
+                                .zIndex(id == akunAktif.id ? 2 : 1)
+                                .allowsHitTesting(id == akunAktif.id)
+                                .accessibilityHidden(id != akunAktif.id)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(Color(red: 0.06, green: 0.06, blue: 0.11))
             if dropdownTerbuka {
@@ -215,14 +248,33 @@ struct SesiAkunView: View {
         }
         .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { store.tandaiDibuka(akunAktif); region.perbarui() }
+        .onAppear {
+            store.tandaiDibuka(akunAktif); region.perbarui()
+            SesiWeb.untuk(akunAktif).aktifTampil = true
+            SesiWeb.untuk(akunAktif).koordinator?.bangunkanSesi(alasan: "buka-sesi")
+        }
+        .onChange(of: faseAplikasi) { fase in
+            // Kembali ke aplikasi: sesi aktif dibangunkan+diprobe.
+            if fase == .active {
+                SesiWeb.untuk(akunAktif).koordinator?.bangunkanSesi(alasan: "kembali-ke-aplikasi")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("ms.ujiGantiSesi"))) { notif in
+            // Khusus uji simulator: ganti sesi terprogram.
+            guard CatatUji.aktif,
+                  let id = notif.object as? UUID,
+                  let akun = store.akunList.first(where: { $0.id == id })
+            else { return }
+            gantiKe(akun)
+        }
         .alert("Tambah Akun", isPresented: $tambah) {
             TextField("Nama akun", text: $namaBaru)
             TextField("Email (opsional)", text: $emailBaru)
             Button("Batal", role: .cancel) {}
             Button("Tambah") {
                 if !namaBaru.trimmingCharacters(in: .whitespaces).isEmpty {
-                    akunAktif = store.tambah(nama: namaBaru, email: emailBaru)
+                    gantiKe(store.tambah(nama: namaBaru, email: emailBaru))
                     namaBaru = ""; emailBaru = ""
                 }
             }
@@ -230,8 +282,10 @@ struct SesiAkunView: View {
     }
     func warnaStatus(_ s: String) -> Color {
         switch s {
-        case "Menjawab di Talk", "Mengirim…": return .yellow
-        case "Sesi habis", "Gagal": return .red
+        case "Menjawab di Talk", "Mengirim…", "Bekerja",
+             "Menyambung ulang…": return .yellow
+        case "Sesi habis", "Gagal", "Terputus",
+             "Terputus (offline)": return .red
         case "Terhubung": return .green
         default: return .gray
         }
@@ -247,7 +301,7 @@ struct SesiAkunView: View {
                         Button {
                             withAnimation { dropdownTerbuka = false }
                             if akun.id != akunAktif.id {
-                                akunAktif = akun; store.tandaiDibuka(akun)
+                                gantiKe(akun)
                             }
                         } label: {
                             HStack(spacing: 11) {
@@ -304,15 +358,39 @@ struct SesiAkunView: View {
 struct SesiIsiView: View {
     @EnvironmentObject var store: AppStore
     let akun: Akun
+    /// Hanya sesi depan yang boleh menampilkan sheet/dialog/kartu.
+    var aktif: Bool = true
     @StateObject private var sesi: SesiWeb
     @State private var sudahLaporHabis = false
-    init(akun: Akun) { self.akun = akun; _sesi = StateObject(wrappedValue: SesiWeb.untuk(akun)) }
+    init(akun: Akun, aktif: Bool = true) {
+        self.akun = akun; self.aktif = aktif
+        _sesi = StateObject(wrappedValue: SesiWeb.untuk(akun))
+    }
     var body: some View {
         ZStack(alignment: .topTrailing) {
             WebAkunView(sesi: sesi)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
                     VStack(spacing: 8) {
+                    if aktif && !sesi.pesanKoneksi.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: sesi.pesanKoneksi.contains("terputus")
+                                    ? "wifi.slash" : "arrow.triangle.2.circlepath")
+                                .foregroundColor(sesi.pesanKoneksi.contains("terputus")
+                                    ? .red : .yellow)
+                            Text(sesi.pesanKoneksi).font(.footnote)
+                                .foregroundColor(.white).lineLimit(2)
+                            Spacer(minLength: 4)
+                            Button { sesi.pesanKoneksi = "" } label: {
+                                Image(systemName: "xmark").font(.caption.weight(.bold))
+                                    .foregroundColor(.white.opacity(0.7))
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.black.opacity(0.82))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 12)
+                    }
                     if !sesi.statusUnggahan.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 10) {
@@ -359,7 +437,9 @@ struct SesiIsiView: View {
                     }
                     .padding(.bottom, 10)
                 }
-                .sheet(isPresented: $sesi.tampilBagikan) {
+                .sheet(isPresented: Binding(
+                    get: { aktif && sesi.tampilBagikan },
+                    set: { sesi.tampilBagikan = $0 })) {
                     if let b = sesi.berkasUnduhan { BagikanView(url: b) }
                 }
             VStack(spacing: 0) {
@@ -381,7 +461,7 @@ struct SesiIsiView: View {
         .overlay {
             // Halaman luar putih/mentok (mis. OAuth Google di webview
             // tertanam): alasan jujur + pilihan, bukan putih diam.
-            if let alasan = sesi.gagalHalaman {
+            if aktif, let alasan = sesi.gagalHalaman {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.title).foregroundColor(.yellow)
@@ -428,7 +508,7 @@ struct SesiIsiView: View {
         .overlay(alignment: .topLeading) {
             // Sesudah menghubungkan Gmail/Kalender/OAuth di webview yang
             // sama, tombol ini mengembalikan ke halaman Muse sebelumnya.
-            if sesi.bisaKembali && !sesi.hostSaatIni.isEmpty && !sesi.hostSaatIni.hasSuffix("muse.ai") {
+            if aktif && sesi.bisaKembali && !sesi.hostSaatIni.isEmpty && !sesi.hostSaatIni.hasSuffix("muse.ai") {
                 Button { sesi.webView?.goBack() } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left").font(.caption.weight(.bold))
@@ -442,7 +522,7 @@ struct SesiIsiView: View {
             }
         }
         .confirmationDialog("Tautan aplikasi luar",
-                            isPresented: Binding(get: { sesi.tautanLuar != nil },
+                            isPresented: Binding(get: { aktif && sesi.tautanLuar != nil },
                                                  set: { if !$0 { sesi.tautanLuar = nil } }),
                             titleVisibility: .visible) {
             Button("Tetap di sesi ini", role: .cancel) { sesi.tautanLuar = nil }
@@ -453,7 +533,7 @@ struct SesiIsiView: View {
         } message: {
             Text("Halaman meminta membuka aplikasi lain di iPhone (\(sesi.tautanLuar?.scheme ?? "")://). Menghubungkan Gmail/Google Kalender bisa selesai di dalam sesi ini tanpa keluar. Buka aplikasi iPhone hanya kalau memang Bos mau.")
         }
-        .sheet(item: Binding(get: { sesi.gambarDiketuk.map { GambarKirim(src: $0) } },
+        .sheet(item: Binding(get: { aktif ? sesi.gambarDiketuk.map { GambarKirim(src: $0) } : nil },
                              set: { if $0 == nil { sesi.gambarDiketuk = nil } })) { g in
             PenampilGambar(src: g.src, akun: akun)
         }

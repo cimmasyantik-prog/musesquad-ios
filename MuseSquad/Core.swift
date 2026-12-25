@@ -240,8 +240,11 @@ final class AppStore: ObservableObject {
     @Published var statusSesi: [UUID: String] = [:]
     func setStatusSesi(_ a: Akun, _ s: String) { statusSesi[a.id] = s }
     func statusTampil(_ a: Akun) -> String {
+        // Status probe halaman sesi hidup paling jujur; status
+        // tersimpan hanya cadangan (Talk/sesi habis).
+        if let s = SesiWeb.statusCache(a.id) { return s }
         if let s = statusSesi[a.id] { return s }
-        return a.terakhirDibuka != nil ? "Terhubung" : "Belum dibuka"
+        return a.terakhirDibuka != nil ? "Terakhir dibuka" : "Belum dibuka"
     }
     static let urlMuse = URL(string: "https://muse.ai")!
     init() { muat(); terkunci = pinAktif }

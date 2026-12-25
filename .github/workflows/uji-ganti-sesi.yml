@@ -1,0 +1,90 @@
+name: Uji ganti sesi macos15
+on:
+  workflow_dispatch:
+jobs:
+  uji:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pilih Xcode 16
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$LATEST_XCODE" ]; then sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"; fi
+          xcodebuild -version
+      - name: XcodeGen + build simulator
+        run: |
+          brew install xcodegen && xcodegen generate
+          xcodebuild -project MuseSquad.xcodeproj -scheme MuseSquad -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
+      - name: Boot simulator + uji ganti sesi
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -E 'iPhone 1[567]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          APP=$(find build-sim -name 'MuseSquad.app' -path '*iphonesimulator*' | head -1)
+          echo "APP=$APP"
+          xcrun simctl install booted "$APP"
+          mkdir -p hasil-uji
+          cat > /tmp/server-uji.py <<'PYEOF'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          hitung = {}
+          class H(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  n = hitung.get(self.path, 0) + 1
+                  hitung[self.path] = n
+                  print('GET', self.path, 'muatan', n, flush=True)
+                  if self.path == '/uji-a':
+                      isi = ("<html><body style='background:#111;color:#fff'>"
+                             "<h1>Sesi Uji A sehat</h1><p id=tick>0</p>"
+                             "<textarea placeholder='Message'></textarea>"
+                             "<script>window.__muatan=%d;window.__tick=0;"
+                             "setInterval(function(){window.__tick++;"
+                             "document.getElementById('tick').textContent=window.__tick;},500);"
+                             "</script></body></html>") % n
+                  elif self.path == '/uji-b' and n == 1:
+                      isi = ("<html><body style='background:#111;color:#fff'>"
+                             "<h1>Sesi Uji B</h1><div>Tidak terhubung</div>"
+                             "<textarea placeholder='Message'></textarea>"
+                             "<script>window.__muatan=1;window.__tick=0;"
+                             "setInterval(function(){window.__tick++;},500);"
+                             "</script></body></html>")
+                  elif self.path == '/uji-b':
+                      isi = ("<html><body style='background:#111;color:#fff'>"
+                             "<h1>Sesi Uji B sehat muatan %d</h1>"
+                             "<textarea placeholder='Message'></textarea>"
+                             "<script>window.__muatan=%d;window.__tick=0;"
+                             "setInterval(function(){window.__tick++;},500);"
+                             "</script></body></html>") % (n, n)
+                  else:
+                      isi = "<html><body>uji</body></html>"
+                  data = isi.encode()
+                  self.send_response(200)
+                  self.send_header('Content-Type', 'text/html; charset=utf-8')
+                  self.send_header('Content-Length', str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+              def log_message(self, *a): pass
+          HTTPServer(('127.0.0.1', 8765), H).serve_forever()
+          PYEOF
+          python3 /tmp/server-uji.py > hasil-uji/server.log 2>&1 &
+          sleep 1
+          xcrun simctl launch booted com.cimma.musesquad -ujiGantiSesi
+          sleep 48
+          xcrun simctl io booted screenshot hasil-uji/uji-ganti-sesi.png
+          CONTAINER=$(xcrun simctl get_app_container booted com.cimma.musesquad data)
+          cp "$CONTAINER/Documents/uji-oauth.log" hasil-uji/uji-ganti-sesi.log || echo "log tidak ada" > hasil-uji/uji-ganti-sesi.log
+          cat hasil-uji/uji-ganti-sesi.log
+          cat hasil-uji/server.log
+          for tanda in sesi-latar-visible timer-latar-jalan ketikan-utuh sambung-lembut-otomatis tahan-draf-tidak-reload; do
+            grep -q "UJI-GANTI PASS $tanda" hasil-uji/uji-ganti-sesi.log || { echo "GAGAL: $tanda"; exit 1; }
+          done
+          if grep -q "UJI-GANTI FAIL" hasil-uji/uji-ganti-sesi.log; then echo "ADA FAIL"; exit 1; fi
+          echo "SEMUA UJI GANTI SESI PASS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasil-uji-ganti-sesi
+          path: hasil-uji
+          if-no-files-found: error

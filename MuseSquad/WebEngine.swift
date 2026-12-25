@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 /// peluncuran -ujiOAuth). Menulis peristiwa cegatan/login aman ke
 /// Documents/uji-oauth.log supaya bisa ditarik dan diperiksa terukur.
 enum CatatUji {
-    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") }
+    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") || ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") }
     static func tulis(_ teks: String) {
         guard aktif else { return }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -258,6 +258,120 @@ let skripUnggahan = """
 })();
 """
 
+
+/// Probe koneksi sesi: bekerja (tombol berhenti), banner
+/// terputus/menyambung (elemen kecil saja supaya isi chat yang
+/// membahas "terputus" tidak ikut), panjang ketikan composer,
+/// lampiran terpasang, online, visibilitas halaman.
+let skripProbeKoneksi = """
+(function(){try{
+ var working=false;
+ var btns=document.querySelectorAll('button');
+ for(var i=0;i<btns.length;i++){
+  var al=(btns[i].getAttribute('aria-label')||'').toLowerCase();
+  if(al.indexOf('stop')>=0||al.indexOf('berhenti')>=0){working=true;break;}}
+ var disc=false,recon=false;
+ var reDisc=/tidak terhubung|koneksi terputus|terputus dari|disconnected|connection lost|you are offline|anda offline|sedang offline|something went wrong/i;
+ var reRecon=/reconnecting|menyambung(kan)? ulang|menghubungkan ulang/i;
+ var els=document.querySelectorAll('div,span,p,[role=alert],[role=status]');
+ for(var j=0;j<els.length;j++){
+  var t=(els[j].innerText||'').trim();
+  if(!t||t.length>140)continue;
+  if(reDisc.test(t))disc=true;
+  else if(reRecon.test(t))recon=true;
+  if(disc&&recon)break;}
+ var draft=0;
+ var tas=document.querySelectorAll('textarea,[contenteditable="true"]');
+ for(var k=0;k<tas.length;k++){
+  var v=tas[k].value!==undefined?tas[k].value:(tas[k].innerText||'');
+  draft=Math.max(draft,(v||'').trim().length);}
+ var att=false;
+ var fis=document.querySelectorAll('input[type=file]');
+ for(var m=0;m<fis.length;m++){if(fis[m].files&&fis[m].files.length>0)att=true;}
+ if(!att){var rm=document.querySelectorAll('button[aria-label]');
+  for(var n=0;n<rm.length;n++){
+   var ra=(rm[n].getAttribute('aria-label')||'').toLowerCase();
+   if(ra.indexOf('remove attachment')>=0||ra.indexOf('hapus lampiran')>=0){att=true;break;}}}
+ return JSON.stringify({vis:document.visibilityState||'',
+  online:navigator.onLine!==false,working:working,
+  disconnected:disc,reconnecting:recon,draft:draft,attachment:att});
+}catch(e){return '';}})()
+"""
+
+/// Bangunkan halaman: peristiwa yang didengarkan klien web untuk
+/// menyambung ulang websocket-nya + klik tombol sambung-ulang
+/// halaman sendiri bila ada. Tidak menyentuh composer/ketikan.
+let skripBangunkan = """
+(function(){try{
+ try{document.dispatchEvent(new Event('visibilitychange'));}catch(e){}
+ try{window.dispatchEvent(new Event('focus'));}catch(e){}
+ try{window.dispatchEvent(new Event('online'));}catch(e){}
+ try{window.dispatchEvent(new PageTransitionEvent('pageshow'));}
+ catch(e){try{window.dispatchEvent(new Event('pageshow'));}catch(e2){}}
+ var btns=document.querySelectorAll('button,a');
+ for(var i=0;i<btns.length;i++){
+  var t=((btns[i].innerText||'')+' '+(btns[i].getAttribute('aria-label')||'')).trim().toLowerCase();
+  if(t.length<=40&&/reconnect|sambung(kan)? ulang|hubungkan ulang/.test(t)){btns[i].click();break;}}
+ return 'bangun';
+}catch(e){return '';}})()
+"""
+
+/// Keputusan bangun sesi (cermin SessionWakeLogic Android):
+/// muat ulang lembut HANYA terbukti terputus sesudah dibangunkan
+/// berulang DAN tanpa ketikan/lampiran/unggahan/bekerja.
+enum KeputusanBangun {
+    case sehat, bangunkan, muatUlang, tahanDraf, tahanOffline, tidakDiketahui
+    var labelStatus: String {
+        switch self {
+        case .sehat: return "Terhubung"
+        case .bangunkan, .muatUlang, .tidakDiketahui: return "Menyambung ulang…"
+        case .tahanOffline: return "Terputus (offline)"
+        case .tahanDraf: return "Terputus"
+        }
+    }
+}
+struct HasilProbe {
+    var valid = false
+    var online = true
+    var working = false
+    var disconnected = false
+    var reconnecting = false
+    var draft = 0
+    var attachment = false
+    var vis = ""
+    static func urai(_ mentah: Any?) -> HasilProbe {
+        var h = HasilProbe()
+        guard let teks = mentah as? String,
+              let data = teks.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return h }
+        h.valid = true
+        h.online = (obj["online"] as? Bool) ?? true
+        h.working = (obj["working"] as? Bool) ?? false
+        h.disconnected = (obj["disconnected"] as? Bool) ?? false
+        h.reconnecting = (obj["reconnecting"] as? Bool) ?? false
+        h.draft = (obj["draft"] as? NSNumber)?.intValue ?? 0
+        h.attachment = (obj["attachment"] as? Bool) ?? false
+        h.vis = (obj["vis"] as? String) ?? ""
+        return h
+    }
+    func keputusan(percobaan: Int, baruReload: Bool, unggahanBerjalan: Bool) -> KeputusanBangun {
+        if !valid { return .tidakDiketahui }
+        if working { return .sehat }
+        if !disconnected && !reconnecting { return .sehat }
+        if !online { return .tahanOffline }
+        if draft > 0 || attachment || unggahanBerjalan {
+            return percobaan < 2 ? .bangunkan : .tahanDraf
+        }
+        if percobaan < 2 { return .bangunkan }
+        if baruReload { return .tahanDraf }
+        return .muatUlang
+    }
+    var amanDimuatUlang: Bool {
+        valid && !working && draft == 0 && !attachment
+    }
+}
+
 /// Skrip region document-start: halaman membaca zona waktu/bahasa region
 /// jaringan (mis. Europe/Amsterdam + nl-NL saat VPN Belanda), bukan zona
 /// perangkat (Asia/Makassar). Menimpa Intl.DateTimeFormat (resolvedOptions
@@ -462,12 +576,47 @@ final class SesiWeb: ObservableObject {
     let akun: Akun
     /// Cache per akun: ganti sesi lewat dropdown tidak memuat ulang halaman
     /// (penting saat VPN lambat) dan cache gambar persisten per data store.
+    /// WebView dipegang KUAT (v1.0.16): dulu weak + view dilepas dari
+    /// hierarki saat ganti sesi, jadi halaman/websocket sesi sebelumnya
+    /// dibekukan/dibuang dan kembali tampil "tidak konek" sampai refresh
+    /// manual. Sekarang sesi yang pernah dibuka tetap bertumpuk hidup di
+    /// belakang sesi aktif; cache dibatasi LRU 6 dan yang sedang bekerja
+    /// tidak dibuang.
     private static var cache: [UUID: SesiWeb] = [:]
+    private static var urutanPakai: [UUID] = []
     private static var pengamatRegion: NSObjectProtocol?
+    /// URL awal khusus uji simulator ganti sesi (server lokal runner).
+    static var urlAwalUji: [UUID: URL] = [:]
     static func untuk(_ akun: Akun) -> SesiWeb {
         pasangPengamatRegion()
-        if let ada = cache[akun.id] { return ada }
-        let baru = SesiWeb(akun); cache[akun.id] = baru; return baru
+        if let ada = cache[akun.id] {
+            urutanPakai.removeAll { $0 == akun.id }
+            urutanPakai.append(akun.id)
+            return ada
+        }
+        let baru = SesiWeb(akun); cache[akun.id] = baru
+        urutanPakai.append(akun.id)
+        pangkasCache(kecuali: akun.id)
+        return baru
+    }
+    /// Status koneksi terakhir sesi ini tanpa membuat sesi baru
+    /// (untuk dropdown ganti sesi).
+    static func statusCache(_ id: UUID) -> String? {
+        guard let s = cache[id], !s.statusKoneksi.isEmpty else { return nil }
+        return s.statusKoneksi
+    }
+    private static func pangkasCache(kecuali keepId: UUID) {
+        while cache.count > 6 {
+            guard let korbanId = urutanPakai.first(where: { id in
+                id != keepId && cache[id]?.bekerja != true
+                    && cache[id]?.aktifTampil != true
+            }), let korban = cache.removeValue(forKey: korbanId) else { return }
+            urutanPakai.removeAll { $0 == korbanId }
+            korban.webView?.stopLoading()
+            korban.webView?.removeFromSuperview()
+            korban.webView = nil
+            korban.koordinator = nil
+        }
     }
     /// Setiap sesi ikut region VPN aktif: saat negara VPN berubah, SEMUA
     /// webview sesi di cache (tampil maupun tidak) dipasang ulang skrip
@@ -478,14 +627,12 @@ final class SesiWeb: ObservableObject {
         guard pengamatRegion == nil else { return }
         pengamatRegion = NotificationCenter.default.addObserver(
             forName: RegionOtomatis.namaBerubah, object: nil, queue: .main) { _ in
+            // Region berubah: sesi dibangunkan+diprobe, bukan
+            // dimuat ulang paksa — ketikan/progres sesi latar
+            // tidak boleh hilang; yang tidak aman ditunda
+            // sampai sesi itu dibuka lagi (lihat bangunkanSesi).
             for sesi in cache.values {
-                guard let wv = sesi.webView,
-                      sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci,
-                      (wv.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") || wv.url == nil,
-                      !(wv.url?.path.lowercased().contains("connect") ?? false) else { continue }
-                pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
-                sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
-                wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))
+                sesi.koordinator?.bangunkanSesi(alasan: "region-berubah")
             }
         }
     }
@@ -500,6 +647,15 @@ final class SesiWeb: ObservableObject {
     @Published var berkasUnduhan: URL?
     @Published var tampilBagikan = false
     @Published var sesiHabis = false
+    /// Status koneksi jujur dari probe halaman: Terhubung /
+    /// Bekerja / Menyambung ulang… / Terputus (offline).
+    @Published var statusKoneksi = ""
+    /// Pesan strip koneksi (menyambung ulang / ketikan aman).
+    @Published var pesanKoneksi = ""
+    /// Sesi sedang menjawab (pantau balasan/probe): jangan dibuang.
+    var bekerja = false
+    /// Sesi sedang tampil di depan (diatur SesiAkunView).
+    var aktifTampil = false
     /// Tautan skema aplikasi luar (mis. googlegmail://, tel:) yang ditahan:
     /// ditampilkan sebagai pilihan jujur di dalam aplikasi, tidak langsung
     /// melempar pengguna keluar ke aplikasi iPhone/Safari.
@@ -516,10 +672,11 @@ final class SesiWeb: ObservableObject {
     @Published var logNavigasi: [String] = []
     /// URL OAuth terakhir yang dicegat, untuk tombol Login aman.
     var urlOAuthTerakhir: URL?
-    weak var koordinator: WebAkunView.Koordinator?
+    var koordinator: WebAkunView.Koordinator?
     /// Kunci region yang skripnya sudah terpasang di webview ini.
     var regionDiterapkan: String?
-    weak var webView: WKWebView?
+    /// Kuat: sesi latar tetap hidup walau tidak tampil.
+    var webView: WKWebView?
     init(_ a: Akun) { akun = a }
 }
 
@@ -528,17 +685,13 @@ struct WebAkunView: UIViewRepresentable {
     func makeCoordinator() -> Koordinator { Koordinator(sesi) }
     func makeUIView(context: Context) -> WKWebView {
         if let lama = sesi.webView {
-            lama.removeFromSuperview()
+            // Sesi yang sama dipakai lagi apa adanya: TIDAK dilepas
+            // dari hierarki dan TIDAK dimuat ulang di sini. Region
+            // basi/terputus ditangani bangunkanSesi sesudah probe
+            // (ketikan/progres tidak hilang).
             lama.navigationDelegate = context.coordinator
             lama.uiDelegate = context.coordinator
-            sesi.koordinator = context.coordinator
-            // Region berubah selagi sesi tidak tampil: pasang ulang skrip
-            // region lalu muat ulang supaya halaman ikut region baru.
-            if sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci {
-                pasangSemuaSkrip(lama.configuration.userContentController, adaHandler: true)
-                sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
-                lama.load(permintaanRegion(lama.url ?? AppStore.urlMuse))
-            }
+            if sesi.koordinator == nil { sesi.koordinator = context.coordinator }
             return lama
         }
         let wv = buatWebView(akun: sesi.akun, handlerUnduhan: context.coordinator)
@@ -547,7 +700,11 @@ struct WebAkunView: UIViewRepresentable {
         sesi.koordinator = context.coordinator
         sesi.webView = wv
         sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
-        wv.load(permintaanRegion(AppStore.urlMuse))
+        if let urlUji = SesiWeb.urlAwalUji[sesi.akun.id] {
+            wv.load(URLRequest(url: urlUji))
+        } else {
+            wv.load(permintaanRegion(AppStore.urlMuse))
+        }
         return wv
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
@@ -732,6 +889,8 @@ struct WebAkunView: UIViewRepresentable {
         private var tokenPantau = 0
         private var sudahKirimBalasan = false
         func mulaiPantauBalasan(prompt: String) {
+            sesi.bekerja = true
+            sesi.statusKoneksi = "Bekerja"
             tokenPantau += 1
             let token = tokenPantau
             promptPantau = prompt; teksPantauTerakhir = ""; stabilPantau = 0; sudahKirimBalasan = false
@@ -767,6 +926,8 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func selesaiPantauBalasan(teks: String?) {
+            sesi.bekerja = false
+            if sesi.statusKoneksi == "Bekerja" { sesi.statusKoneksi = "Terhubung" }
             tokenPantau += 1
             promptPantau = nil
             PenjagaLatar.bersama.selesai("sesi-\(sesi.akun.id.uuidString)")
@@ -774,6 +935,144 @@ struct WebAkunView: UIViewRepresentable {
                 sudahKirimBalasan = true
                 CatatUji.tulis("pantau balasan selesai akun=\(sesi.akun.nama) panjang=\(teks.count)")
                 NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: teks, akunId: sesi.akun.id)
+            }
+        }
+
+
+        // MARK: - Bangun sesi sesudah ganti sesi / kembali
+        // Akar "sesi sebelumnya kelihatan tidak konek, refresh
+        // baru kerja": webview sesi latar dilepas/dibekukan,
+        // websocket muse.ai putus, dan saat kembali tidak ada
+        // yang membangunkan/memeriksa halamannya. Sekarang sesi
+        // tetap bertumpuk hidup (Views), dibangunkan+diprobe
+        // berjenjang saat dibuka lagi, diping berkala di latar,
+        // dan muat ulang lembut otomatis HANYA bila terbukti
+        // terputus + tanpa ketikan/lampiran/unggahan/bekerja.
+        private var tokenBangun = 0
+        private var terakhirReloadBangun: Date?
+        private var rentetPutus = 0
+        private var pingBerjalan = false
+        var unggahanBerjalan: Bool {
+            sesi.progresUnggahan >= 0 && sesi.progresUnggahan < 100
+                && (sesi.statusUnggahan.contains("Mengunggah")
+                    || sesi.statusUnggahan.contains("Menyiapkan"))
+        }
+        func bangunkanSesi(alasan: String) {
+            guard let wv = sesi.webView, let url = wv.url,
+                  url.scheme?.hasPrefix("http") == true else { return }
+            tokenBangun += 1
+            let token = tokenBangun
+            for (i, jeda) in [0.0, 1.8, 4.5].enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { [weak self] in
+                    guard let self, token == self.tokenBangun,
+                          let wv = self.sesi.webView else { return }
+                    wv.evaluateJavaScript(skripBangunkan)
+                    wv.evaluateJavaScript(skripProbeKoneksi) { [weak self] hasil, _ in
+                        guard let self, token == self.tokenBangun else { return }
+                        self.tanganiProbe(HasilProbe.urai(hasil),
+                                          percobaan: i, alasan: alasan)
+                    }
+                }
+            }
+            mulaiPingLatar()
+        }
+        private func tanganiProbe(_ probe: HasilProbe, percobaan: Int, alasan: String) {
+            if probe.working {
+                sesi.bekerja = true
+                rentetPutus = 0
+                if sesi.statusKoneksi != "Bekerja" { sesi.statusKoneksi = "Bekerja" }
+                return
+            }
+            let baruReload = terakhirReloadBangun.map {
+                Date().timeIntervalSince($0) < 60
+            } ?? false
+            let keputusan = probe.keputusan(percobaan: percobaan,
+                                            baruReload: baruReload,
+                                            unggahanBerjalan: unggahanBerjalan)
+            // Region basi: terapkan hanya bila aman dimuat ulang;
+            // ada ketikan/progres = tunda jujur, jangan paksa.
+            let regionBasi = sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci
+                && (sesi.webView?.url?.host?.lowercased() ?? "").hasSuffix("muse.ai")
+            switch keputusan {
+            case .sehat:
+                rentetPutus = 0
+                sesi.bekerja = false
+                sesi.statusKoneksi = "Terhubung"
+                sesi.pesanKoneksi = ""
+                if regionBasi, probe.amanDimuatUlang, !unggahanBerjalan,
+                   let wv = sesi.webView {
+                    pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
+                    sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
+                    terakhirReloadBangun = Date()
+                    CatatUji.tulis("region diterapkan sesudah probe aman akun=\(sesi.akun.nama)")
+                    wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))
+                } else if regionBasi {
+                    sesi.pesanKoneksi = "Region jaringan berubah — diterapkan sesudah ketikan/progres sesi ini selesai"
+                }
+            case .bangunkan, .tidakDiketahui:
+                sesi.statusKoneksi = keputusan.labelStatus
+                if sesi.aktifTampil {
+                    sesi.pesanKoneksi = "Menyambung ulang sesi \(sesi.akun.nama)…"
+                }
+            case .muatUlang:
+                guard let wv = sesi.webView, let host = wv.url?.host?.lowercased(),
+                      host.hasSuffix("muse.ai") || CatatUji.aktif else { return }
+                sesi.statusKoneksi = keputusan.labelStatus
+                if sesi.aktifTampil {
+                    sesi.pesanKoneksi = "Menyambung ulang sesi \(sesi.akun.nama)…"
+                }
+                terakhirReloadBangun = Date()
+                rentetPutus = 0
+                CatatUji.tulis("sesi terputus terbukti, muat ulang lembut akun=\(sesi.akun.nama) alasan=\(alasan)")
+                if regionBasi {
+                    pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
+                    sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
+                }
+                wv.reload()
+            case .tahanDraf:
+                sesi.statusKoneksi = keputusan.labelStatus
+                if sesi.aktifTampil {
+                    sesi.pesanKoneksi = "Sesi \(sesi.akun.nama) terputus — ketikanmu aman, ketuk ↻ bila siap"
+                }
+            case .tahanOffline:
+                sesi.statusKoneksi = keputusan.labelStatus
+                if sesi.aktifTampil {
+                    sesi.pesanKoneksi = "Sesi \(sesi.akun.nama) terputus — perangkat offline, halaman tidak dimuat ulang"
+                }
+            }
+        }
+        /// Ping sesi latar tiap 25 detik selama aplikasi di depan:
+        /// sentuh JS-nya, probe status jujur, sesi latar yang
+        /// terbukti terputus berulang tanpa draf/progres
+        /// disambung ulang lembut di latar. Aplikasi ke latar =
+        /// iOS membekukan (batas jujur; PenjagaLatar hanya
+        /// selagi menunggu balasan/unggahan), dibangunkan lagi
+        /// saat aplikasi kembali aktif.
+        func mulaiPingLatar() {
+            guard !pingBerjalan else { return }
+            pingBerjalan = true
+            pingLatarBerikutnya()
+        }
+        private func pingLatarBerikutnya() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+                guard let self else { return }
+                if UIApplication.shared.applicationState == .active,
+                   !self.sesi.aktifTampil, let wv = self.sesi.webView,
+                   wv.url?.scheme?.hasPrefix("http") == true {
+                    wv.evaluateJavaScript(skripBangunkan)
+                    wv.evaluateJavaScript(skripProbeKoneksi) { [weak self] hasil, _ in
+                        guard let self else { return }
+                        let probe = HasilProbe.urai(hasil)
+                        guard probe.valid else { return }
+                        let putus = (probe.disconnected || probe.reconnecting)
+                            && !probe.working && probe.online
+                        self.rentetPutus = putus ? self.rentetPutus + 1 : 0
+                        self.tanganiProbe(probe,
+                                          percobaan: self.rentetPutus >= 2 ? 2 : 0,
+                                          alasan: "ping-latar")
+                    }
+                }
+                self.pingLatarBerikutnya()
             }
         }
 
@@ -1119,13 +1418,13 @@ struct WebAkunView: UIViewRepresentable {
             // muat ulang sesi ini supaya Intl/Date/navigator ikut berubah.
             pengamatRegion = NotificationCenter.default.addObserver(
                 forName: RegionOtomatis.namaBerubah, object: nil, queue: .main) { [weak self] _ in
-                guard let self, let wv = self.sesi.webView,
+                guard let self,
                       self.sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci,
-                      wv.url?.scheme?.hasPrefix("http") == true,
-                      !(wv.url?.path.lowercased().contains("connect") ?? false) else { return }
-                pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
-                self.sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
-                wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))
+                      self.sesi.webView?.url?.scheme?.hasPrefix("http") == true,
+                      !(self.sesi.webView?.url?.path.lowercased().contains("connect") ?? false) else { return }
+                // Probe dulu: region diterapkan hanya bila aman
+                // (tanpa ketikan/progres), bukan reload paksa.
+                self.bangunkanSesi(alasan: "region-berubah")
             }
         }
         deinit {
@@ -1179,6 +1478,13 @@ struct WebAkunView: UIViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.sesi.webView?.reload() }
             }
             periksaIsiHalaman(w)
+            if w === sesi.webView {
+                // Halaman selesai dimuat: pastikan koneksinya
+                // hidup (banner terputus basi dibangunkan).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    self?.bangunkanSesi(alasan: "selesai-muat")
+                }
+            }
         }
         func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
             if (e as NSError).code == NSURLErrorCancelled || (e as NSError).code == 102 { return }
