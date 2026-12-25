@@ -210,7 +210,8 @@ enum UjiAkunAsli {
           DispatchQueue.main.asyncAfter(deadline: .now() + jedaEmail) {
         js("""
         (function(){var i=document.querySelector('input[type=email],input[placeholder*=mail i],input[placeholder*=ponsel i],input[type=text]');
-        if(!i)return 'input-tidak-ada'; if(i.value)return 'sudah-terisi';
+        if(!i)return 'input-tidak-ada'; if(i.value){var b2=[...document.querySelectorAll('button')].find(x=>/lanjut|continue/i.test(x.innerText));
+        if(b2 && !/kode|verifikasi/i.test(document.body.innerText)){b2.click();return 'klik-lanjut-ulang'} return 'sudah-terisi'}
         var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
         set.call(i,'muse14@kosanta.web.id');
         i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));
