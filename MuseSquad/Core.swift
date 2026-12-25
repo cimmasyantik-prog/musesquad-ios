@@ -40,12 +40,44 @@ enum Tema: String, CaseIterable, Codable {
     var gradien: LinearGradient { LinearGradient(colors: warna, startPoint: .topLeading, endPoint: .bottomTrailing) }
 }
 
+/// Potret region jaringan yang dipakai tampilan DAN halaman web sesi.
+/// Tanpa ini tampilan bisa Belanda (dari IP VPN) sedangkan halaman
+/// muse.ai membaca zona perangkat (Asia/Makassar) lewat Intl/Date.
+struct RegionSnapshot: Equatable {
+    var kode: String
+    var zona: String
+    var bahasa: String
+    var kunci: String { "\(kode)|\(zona)|\(bahasa)" }
+    var localeBCP47: String { bahasa.replacingOccurrences(of: "_", with: "-") }
+    var daftarBahasa: [String] {
+        let utama = localeBCP47
+        let dasar = String(utama.prefix(2))
+        return utama == dasar ? [utama, "en"] : [utama, dasar, "en"]
+    }
+    var acceptLanguage: String {
+        let d = daftarBahasa
+        return d.enumerated().map { i, b in i == 0 ? b : "\(b);q=0.\(10 - i)" }.joined(separator: ",")
+    }
+}
+
 final class RegionOtomatis: ObservableObject {
     @Published var negara: String = "Mendeteksi jaringan…"
     @Published var kodeNegara: String = ""
     @Published var zonaWaktu: String = ""
     @Published var bahasa: String = ""
     @Published var terdeteksi = false
+    static let namaBerubah = Notification.Name("ms.regionBerubah")
+    /// Region terakhir terdeteksi, tersimpan supaya halaman sesi langsung
+    /// memakai zona/bahasa yang benar sejak muatan pertama; diperbarui
+    /// (dan sesi dimuat ulang) begitu deteksi jaringan berubah.
+    private(set) static var terkini: RegionSnapshot? = {
+        let d = UserDefaults.standard
+        guard let kode = d.string(forKey: "ms.region.kode"),
+              let zona = d.string(forKey: "ms.region.zona"),
+              let bahasa = d.string(forKey: "ms.region.bahasa"),
+              !kode.isEmpty, !zona.isEmpty, !bahasa.isEmpty else { return nil }
+        return RegionSnapshot(kode: kode, zona: zona, bahasa: bahasa)
+    }()
     private let monitor = NWPathMonitor()
     private let antre = DispatchQueue(label: "region.monitor")
     private var cekTerakhir: Date?
@@ -142,6 +174,11 @@ final class RegionOtomatis: ObservableObject {
         return (m.0, m.1)
     }
     init() {
+        if let s = Self.terkini {
+            kodeNegara = s.kode; zonaWaktu = s.zona; bahasa = s.bahasa
+            negara = Locale(identifier: "id_ID").localizedString(forRegionCode: s.kode) ?? s.kode
+            terdeteksi = true
+        }
         // Ringan di jaringan/VPN: TIDAK ada polling berkala. Cek hanya saat
         // jaringan berubah, aplikasi kembali ke depan, atau tombol manual.
         monitor.pathUpdateHandler = { [weak self] _ in
@@ -177,6 +214,17 @@ final class RegionOtomatis: ObservableObject {
                     self.zonaWaktu = TimeZone.current.identifier; self.bahasa = Locale.current.identifier
                 }
                 self.terdeteksi = true
+                let potret = RegionSnapshot(kode: kode, zona: self.zonaWaktu, bahasa: self.bahasa)
+                if Self.terkini != potret {
+                    Self.terkini = potret
+                    let d = UserDefaults.standard
+                    d.set(kode, forKey: "ms.region.kode")
+                    d.set(potret.zona, forKey: "ms.region.zona")
+                    d.set(potret.bahasa, forKey: "ms.region.bahasa")
+                    // Sesi yang terbuka memasang ulang skrip region lalu
+                    // memuat ulang supaya Intl/Date ikut region baru.
+                    NotificationCenter.default.post(name: Self.namaBerubah, object: nil)
+                }
             }
         }.resume()
     }

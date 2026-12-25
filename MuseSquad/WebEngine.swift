@@ -68,10 +68,153 @@ let skripUnduhan = """
 })();
 """
 
-func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> WKWebView {
-    let cfg = WKWebViewConfiguration()
-    cfg.websiteDataStore = WKWebsiteDataStore(forIdentifier: akun.id)
-    cfg.allowsInlineMediaPlayback = true
+/// Skrip region document-start: halaman membaca zona waktu/bahasa region
+/// jaringan (mis. Europe/Amsterdam + nl-NL saat VPN Belanda), bukan zona
+/// perangkat (Asia/Makassar). Menimpa Intl.DateTimeFormat (resolvedOptions
+/// timeZone+locale), Intl lain (locale bawaan), Date.getTimezoneOffset,
+/// Date.toLocale*/toString, navigator.language/languages, dan menambah
+/// Accept-Language pada fetch/XHR ke asal yang sama / muse.ai.
+/// Batas jujur: ini mengubah yang dibaca halaman di perangkat; negara IP
+/// tetap dari VPN jaringan HP, dan region akun di server Muse tidak berubah.
+func skripRegion() -> String? {
+    guard let r = RegionOtomatis.terkini else { return nil }
+    func json(_ nilai: Any) -> String {
+        (try? JSONSerialization.data(withJSONObject: [nilai]))
+            .flatMap { String(data: $0, encoding: .utf8) }
+            .map { String($0.dropFirst().dropLast()) } ?? "\"\""
+    }
+    return """
+    (function(){
+     var TZ=\(json(r.zona)), LOCALE=\(json(r.localeBCP47)), BAHASA=\(json(r.daftarBahasa)), ACCEPT=\(json(r.acceptLanguage));
+     var kunci=TZ+"|"+LOCALE;
+     if(window.__msRegionKunci===kunci)return; window.__msRegionKunci=kunci;
+     var OrigDTF=Intl.DateTimeFormat;
+     function DTF(locales,options){
+       if(!(this instanceof DTF))return new DTF(locales,options);
+       options=Object.assign({},options);
+       if(!options.timeZone)options.timeZone=TZ;
+       if(locales===undefined)locales=LOCALE;
+       return new OrigDTF(locales,options);
+     }
+     DTF.prototype=OrigDTF.prototype;
+     if(OrigDTF.supportedLocalesOf)DTF.supportedLocalesOf=OrigDTF.supportedLocalesOf.bind(OrigDTF);
+     try{Object.defineProperty(Intl,"DateTimeFormat",{value:DTF,writable:true,configurable:true});}catch(e){Intl.DateTimeFormat=DTF;}
+     ["NumberFormat","Collator","PluralRules","RelativeTimeFormat","ListFormat","DisplayNames","Segmenter"].forEach(function(nama){
+       var Orig=Intl[nama]; if(!Orig)return;
+       function Bungkus(locales,options){
+         if(!(this instanceof Bungkus))return new Bungkus(locales,options);
+         if(locales===undefined)locales=LOCALE;
+         return new Orig(locales,options);
+       }
+       Bungkus.prototype=Orig.prototype;
+       if(Orig.supportedLocalesOf)Bungkus.supportedLocalesOf=Orig.supportedLocalesOf.bind(Orig);
+       try{Object.defineProperty(Intl,nama,{value:Bungkus,writable:true,configurable:true});}catch(e){Intl[nama]=Bungkus;}
+     });
+     var fmtBagian=new OrigDTF("en-US",{timeZone:TZ,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+     function offsetTimur(tanggal){
+       var p={}; fmtBagian.formatToParts(tanggal).forEach(function(x){p[x.type]=x.value;});
+       var dinding=Date.UTC(+p.year,+p.month-1,+p.day,+p.hour%24,+p.minute,+p.second);
+       return Math.round((dinding-Math.floor(tanggal.getTime()/1000)*1000)/60000);
+     }
+     Date.prototype.getTimezoneOffset=function(){
+       if(isNaN(this.getTime()))return NaN;
+       return -offsetTimur(this);
+     };
+     ["toLocaleString","toLocaleDateString","toLocaleTimeString"].forEach(function(nama){
+       var asli=Date.prototype[nama];
+       Date.prototype[nama]=function(locales,options){
+         options=Object.assign({},options);
+         if(!options.timeZone)options.timeZone=TZ;
+         if(locales===undefined)locales=LOCALE;
+         return asli.call(this,locales,options);
+       };
+     });
+     function namaZona(tanggal){
+       try{
+         var p=new OrigDTF("en-US",{timeZone:TZ,timeZoneName:"long"}).formatToParts(tanggal);
+         for(var i=0;i<p.length;i++)if(p[i].type==="timeZoneName")return p[i].value;
+       }catch(e){}
+       return TZ;
+     }
+     function gmt(tanggal){
+       var o=offsetTimur(tanggal), tanda=o<0?"-":"+", a=Math.abs(o);
+       function dua(x){return (x<10?"0":"")+x;}
+       return "GMT"+tanda+dua(Math.floor(a/60))+dua(a%60);
+     }
+     Date.prototype.toDateString=function(){
+       if(isNaN(this.getTime()))return "Invalid Date";
+       return new OrigDTF("en-US",{timeZone:TZ,weekday:"short",month:"short",day:"2-digit",year:"numeric"}).format(this).replace(/,/g,"");
+     };
+     Date.prototype.toTimeString=function(){
+       if(isNaN(this.getTime()))return "Invalid Date";
+       var jam=new OrigDTF("en-GB",{timeZone:TZ,hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(this);
+       return jam+" "+gmt(this)+" ("+namaZona(this)+")";
+     };
+     Date.prototype.toString=function(){
+       if(isNaN(this.getTime()))return "Invalid Date";
+       return this.toDateString()+" "+this.toTimeString();
+     };
+     try{
+       Object.defineProperty(Navigator.prototype,"language",{get:function(){return LOCALE;},configurable:true});
+       Object.defineProperty(Navigator.prototype,"languages",{get:function(){return Object.freeze(BAHASA.slice());},configurable:true});
+     }catch(e){
+       try{Object.defineProperty(navigator,"language",{get:function(){return LOCALE;},configurable:true});}catch(e2){}
+       try{Object.defineProperty(navigator,"languages",{get:function(){return Object.freeze(BAHASA.slice());},configurable:true});}catch(e3){}
+     }
+     function pasangLang(){try{if(document.documentElement)document.documentElement.lang=LOCALE;}catch(e){}}
+     pasangLang();
+     document.addEventListener("DOMContentLoaded",pasangLang);
+     if(window.fetch){
+       var fetchAsli=window.fetch.bind(window);
+       window.fetch=function(input,init){
+         try{
+           var mentah=(typeof input==="string")?input:(input&&input.url);
+           var url=new URL(mentah,location.href);
+           if(url.origin===location.origin||/(^|\\.)muse\\.ai$/.test(url.hostname)){
+             init=Object.assign({},init);
+             var h=new Headers(init.headers||((typeof input!=="string"&&input)?input.headers:undefined));
+             if(!h.has("Accept-Language"))h.set("Accept-Language",ACCEPT);
+             init.headers=h;
+           }
+         }catch(e){}
+         return fetchAsli(input,init);
+       };
+     }
+     if(window.XMLHttpRequest){
+       var openAsli=XMLHttpRequest.prototype.open, sendAsli=XMLHttpRequest.prototype.send;
+       XMLHttpRequest.prototype.open=function(metode,url){
+         this.__msUrl=url;
+         return openAsli.apply(this,arguments);
+       };
+       XMLHttpRequest.prototype.send=function(){
+         try{
+           var url=new URL(this.__msUrl,location.href);
+           if(url.origin===location.origin||/(^|\\.)muse\\.ai$/.test(url.hostname))
+             this.setRequestHeader("Accept-Language",ACCEPT);
+         }catch(e){}
+         return sendAsli.apply(this,arguments);
+       };
+     }
+    })();
+    """
+}
+
+/// Permintaan muatan dengan Accept-Language region jaringan.
+func permintaanRegion(_ url: URL) -> URLRequest {
+    var req = URLRequest(url: url)
+    if let r = RegionOtomatis.terkini {
+        req.setValue(r.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+    }
+    return req
+}
+
+/// Pasang semua skrip pengguna (region paling dulu, document-start).
+/// Dipanggil ulang saat region berubah sebelum sesi dimuat ulang.
+func pasangSemuaSkrip(_ ucc: WKUserContentController, adaHandler: Bool) {
+    ucc.removeAllUserScripts()
+    if let s = skripRegion() {
+        ucc.addUserScript(WKUserScript(source: s, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
     let sembunyiBanner = WKUserScript(source: """
     (function(){function bersihkan(){
       document.querySelectorAll('a[href*="apps.apple.com"],a[href*="play.google.com"]').forEach(function(a){
@@ -88,13 +231,22 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
     new MutationObserver(bersihkan).observe(document.documentElement,{childList:true,subtree:true});
     setTimeout(bersihkan,800); setTimeout(bersihkan,2500);})();
     """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-    cfg.userContentController.addUserScript(sembunyiBanner)
+    ucc.addUserScript(sembunyiBanner)
+    if adaHandler {
+        ucc.addUserScript(WKUserScript(source: skripGambar, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(source: skripUnduhan, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+}
+
+func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> WKWebView {
+    let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = WKWebsiteDataStore(forIdentifier: akun.id)
+    cfg.allowsInlineMediaPlayback = true
     if let h = handlerUnduhan {
         cfg.userContentController.add(h, name: "unduhan")
         cfg.userContentController.add(h, name: "gambar")
-        cfg.userContentController.addUserScript(WKUserScript(source: skripGambar, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
-        cfg.userContentController.addUserScript(WKUserScript(source: skripUnduhan, injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
+    pasangSemuaSkrip(cfg.userContentController, adaHandler: handlerUnduhan != nil)
     let wv = WKWebView(frame: .zero, configuration: cfg)
     wv.isOpaque = true
     wv.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.11, alpha: 1)
@@ -109,9 +261,29 @@ final class SesiWeb: ObservableObject {
     /// Cache per akun: ganti sesi lewat dropdown tidak memuat ulang halaman
     /// (penting saat VPN lambat) dan cache gambar persisten per data store.
     private static var cache: [UUID: SesiWeb] = [:]
+    private static var pengamatRegion: NSObjectProtocol?
     static func untuk(_ akun: Akun) -> SesiWeb {
+        pasangPengamatRegion()
         if let ada = cache[akun.id] { return ada }
         let baru = SesiWeb(akun); cache[akun.id] = baru; return baru
+    }
+    /// Setiap sesi ikut region VPN aktif: saat negara VPN berubah, SEMUA
+    /// webview sesi di cache (tampil maupun tidak) dipasang ulang skrip
+    /// region-nya dan dimuat ulang. Sesi yang belum pernah dibuka memakai
+    /// region terkini saat pertama dibuat; Talk memakai region aktif saat
+    /// kirim. Pengecekan regionDiterapkan mencegah muat ulang dobel.
+    private static func pasangPengamatRegion() {
+        guard pengamatRegion == nil else { return }
+        pengamatRegion = NotificationCenter.default.addObserver(
+            forName: RegionOtomatis.namaBerubah, object: nil, queue: .main) { _ in
+            for sesi in cache.values {
+                guard let wv = sesi.webView,
+                      sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci else { continue }
+                pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
+                sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
+                wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))
+            }
+        }
     }
     @Published var memuat = false
     @Published var progresMuat: Double = 0
@@ -121,6 +293,8 @@ final class SesiWeb: ObservableObject {
     @Published var berkasUnduhan: URL?
     @Published var tampilBagikan = false
     @Published var sesiHabis = false
+    /// Kunci region yang skripnya sudah terpasang di webview ini.
+    var regionDiterapkan: String?
     weak var webView: WKWebView?
     init(_ a: Akun) { akun = a }
 }
@@ -133,13 +307,21 @@ struct WebAkunView: UIViewRepresentable {
             lama.removeFromSuperview()
             lama.navigationDelegate = context.coordinator
             lama.uiDelegate = context.coordinator
+            // Region berubah selagi sesi tidak tampil: pasang ulang skrip
+            // region lalu muat ulang supaya halaman ikut region baru.
+            if sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci {
+                pasangSemuaSkrip(lama.configuration.userContentController, adaHandler: true)
+                sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
+                lama.load(permintaanRegion(lama.url ?? AppStore.urlMuse))
+            }
             return lama
         }
         let wv = buatWebView(akun: sesi.akun, handlerUnduhan: context.coordinator)
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
         sesi.webView = wv
-        wv.load(URLRequest(url: AppStore.urlMuse))
+        sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
+        wv.load(permintaanRegion(AppStore.urlMuse))
         return wv
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
@@ -222,6 +404,19 @@ struct WebAkunView: UIViewRepresentable {
                 // Blob/data ditangkap skrip document-start; navigasi langsung tidak bisa diunduh WebKit.
                 decisionHandler(.cancel); return
             }
+            // Navigasi utama GET: paksa Accept-Language region jaringan
+            // (WebKit bawaan mengirim bahasa perangkat). POST tidak disentuh.
+            if a.targetFrame?.isMainFrame == true,
+               (a.request.httpMethod ?? "GET") == "GET",
+               let url = a.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+               let r = RegionOtomatis.terkini,
+               a.request.value(forHTTPHeaderField: "Accept-Language") != r.acceptLanguage {
+                var req = a.request
+                req.setValue(r.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+                decisionHandler(.cancel)
+                w.load(req)
+                return
+            }
             decisionHandler(.allow)
         }
         func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -230,7 +425,23 @@ struct WebAkunView: UIViewRepresentable {
             if !r.canShowMIMEType || lampiran { decisionHandler(.download) } else { decisionHandler(.allow) }
         }
         let sesi: SesiWeb
-        init(_ s: SesiWeb) { sesi = s }
+        private var pengamatRegion: NSObjectProtocol?
+        init(_ s: SesiWeb) {
+            sesi = s
+            // VPN/region berubah saat sesi terbuka: ganti skrip region dan
+            // muat ulang sesi ini supaya Intl/Date/navigator ikut berubah.
+            pengamatRegion = NotificationCenter.default.addObserver(
+                forName: RegionOtomatis.namaBerubah, object: nil, queue: .main) { [weak self] _ in
+                guard let self, let wv = self.sesi.webView,
+                      self.sesi.regionDiterapkan != RegionOtomatis.terkini?.kunci else { return }
+                pasangSemuaSkrip(wv.configuration.userContentController, adaHandler: true)
+                self.sesi.regionDiterapkan = RegionOtomatis.terkini?.kunci
+                wv.load(permintaanRegion(wv.url ?? AppStore.urlMuse))
+            }
+        }
+        deinit {
+            if let p = pengamatRegion { NotificationCenter.default.removeObserver(p) }
+        }
         func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
             sesi.memuat = true; sesi.progresMuat = 0.08
         }
@@ -249,7 +460,7 @@ struct WebAkunView: UIViewRepresentable {
             sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
         }
         func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-            if a.targetFrame == nil, let u = a.request.url { w.load(URLRequest(url: u)) }
+            if a.targetFrame == nil, let u = a.request.url { w.load(permintaanRegion(u)) }
             return nil
         }
         func webView(_ w: WKWebView, navigationResponse r: WKNavigationResponse, didBecome download: WKDownload) {
@@ -305,7 +516,9 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                 if sudah { return }; sudah = true
                 self.jalankan(wv: wv, prompt: prompt, batasDetik: batasDetik, stabilPerlu: stabilPerlu, progres: progres, selesai: selesai)
             }
-            wv.load(URLRequest(url: AppStore.urlMuse))
+            // Talk memakai region VPN aktif saat kirim: skrip region
+            // terpasang di buatWebView + Accept-Language permintaan ini.
+            wv.load(permintaanRegion(AppStore.urlMuse))
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.selesaiMuat?() }
         }
     }
