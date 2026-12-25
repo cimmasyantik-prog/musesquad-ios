@@ -204,16 +204,21 @@ enum UjiAkunAsli {
         func js(_ kode: String, _ selesai: ((Any?) -> Void)? = nil) {
             wv.evaluateJavaScript(kode) { hasil, _ in selesai?(hasil) }
         }
-        // 1) Isi email + Lanjut (React native setter).
+        // 1) Isi email + Lanjut (React native setter), diulang karena
+        // halaman bisa selesai dimuat sesudah isian pertama terhapus.
+        for jedaEmail in [0.0, 3.0, 6.0, 10.0] {
+          DispatchQueue.main.asyncAfter(deadline: .now() + jedaEmail) {
         js("""
         (function(){var i=document.querySelector('input[type=email],input[placeholder*=mail i],input[placeholder*=ponsel i],input[type=text]');
-        if(!i)return 'input-tidak-ada';
+        if(!i)return 'input-tidak-ada'; if(i.value)return 'sudah-terisi';
         var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
         set.call(i,'muse14@kosanta.web.id');
         i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));
         var b=[...document.querySelectorAll('button')].find(x=>/lanjut|continue/i.test(x.innerText));
         if(b){b.click();return 'email-terkirim'} return 'tombol-tidak-ada'})()
         """) { CatatUji.tulis("akun-asli email: \($0 ?? "-")") }
+          }
+        }
         // 2) Poll inbox tmail untuk OTP terbaru sesudah mulai.
         func poll(_ sisa: Int) {
             guard sisa > 0 else { CatatUji.tulis("akun-asli OTP tidak datang"); return }
