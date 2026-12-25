@@ -428,6 +428,7 @@ struct WebAkunView: UIViewRepresentable {
         private var pengamatRegion: NSObjectProtocol?
         init(_ s: SesiWeb) {
             sesi = s
+            super.init()
             // VPN/region berubah saat sesi terbuka: ganti skrip region dan
             // muat ulang sesi ini supaya Intl/Date/navigator ikut berubah.
             pengamatRegion = NotificationCenter.default.addObserver(
