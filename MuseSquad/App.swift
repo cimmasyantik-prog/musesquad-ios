@@ -261,6 +261,9 @@ enum UjiAkunAsli {
                     // 4) Tunggu masuk, catat halaman, ketuk Gmail/Hubungkan.
                     for jeda in [12.0, 22.0, 34.0, 48.0, 64.0] {
                         DispatchQueue.main.asyncAfter(deadline: .now() + jeda) {
+                            js("[...document.querySelectorAll('button,a,[role=button]')].map(e=>((e.getAttribute('aria-label')||'')+'|'+(e.innerText||'').trim().slice(0,40))).filter(x=>x.length>1).slice(0,40).join(' ;; ')") {
+                                CatatUji.tulis("akun-asli tombol: \(String(describing: $0 ?? "-").prefix(600))")
+                            }
                             js("(document.body?document.body.innerText:'').slice(0,300).replace(/\\s+/g,' ')") {
                                 CatatUji.tulis("akun-asli halaman: \(String(describing: $0 ?? "-").prefix(220))")
                             }
@@ -268,7 +271,10 @@ enum UjiAkunAsli {
                             (function(){var els=[...document.querySelectorAll('button,a,[role=button],div')];
                             var g=els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
                                   els.find(e=>/jelajahi semua|explore all/i.test(e.innerText||'')) ||
-                                  els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120);
+                                  els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120) ||
+                                  els.find(e=>/konektor|connector|hubungkan/i.test((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')) && (e.innerText||'').length<120) ||
+                                  els.find(e=>/pengaturan|settings/i.test((e.innerText||'')+' '+(e.getAttribute('aria-label')||''))) ||
+                                  document.querySelector('button[aria-label*=obrolan i],button[aria-label*=menu i]');
                             if(g && /^gmail$/i.test((g.innerText||'').trim())){
                               var row=g; for(var k=0;k<6&&row;k++){var hb=[...(row.querySelectorAll?row.querySelectorAll('button,a,[role=button]'):[])].find(e=>/hubungkan|connect/i.test(e.innerText||''));
                                 if(hb){hb.click();return 'klik-hubungkan-gmail'} row=row.parentElement;}
