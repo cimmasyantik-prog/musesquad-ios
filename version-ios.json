@@ -1,5 +1,1 @@
-{
- "version": "1.0.7",
- "notes": "Tombol refresh sesi dipindah ke header di samping pill dropdown, tidak menutupi ikon call muse.ai. Region dan zona waktu semua sesi mengikuti VPN aktif iPhone (mis. Belanda Europe/Amsterdam), bahasa halaman tetap Indonesia id-ID. Notifikasi diperbaiki: banner tampil depan/latar dan balasan sesi langsung terdeteksi, bukan hanya Talk.",
- "ipaUrl": "https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.7/MuseSquad-v1.0.7-unsigned.ipa"
-}
+{"ipaUrl":"https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.8/MuseSquad-v1.0.8-unsigned.ipa","notes":"Notifikasi banner dan suara hanya tampil di luar aplikasi; di dalam aplikasi banner tidak muncul lagi menutupi header (badge saja). Kirim Uji diberi jeda 8 detik supaya sempat keluar aplikasi sebelum banner uji muncul.","version":"1.0.8"}

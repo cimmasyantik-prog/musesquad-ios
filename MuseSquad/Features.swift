@@ -204,10 +204,11 @@ struct LainnyaView: View {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { perbaruiStatusNotifikasi() }
                                 }.buttonStyle(.borderedProminent)
                                 Button("Kirim Uji") {
-                                    NotifikasiLokal.bersama.kirim(judul: "MuseSquad", isi: "Notifikasi banner bekerja", paksa: true)
+                                    NotifikasiLokal.bersama.kirim(judul: "MuseSquad", isi: "Notifikasi banner bekerja", jedaDetik: 8)
+                                    status = "Uji dijadwalkan 8 detik — keluar dari aplikasi sekarang, banner muncul di luar"
                                 }.buttonStyle(.bordered)
                             }
-                            Text("Banner muncul di luar aplikasi saat sesi/Talk selesai menjawab, cek token atau unduhan selesai, atau sesi habis — selama aplikasi masih jalan di latar. Ketuk banner membuka akunnya. Kalau aplikasi ditutup total, dia tidak bisa tahu ada balasan: itu butuh notifikasi server Apple berbayar.")
+                            Text("Banner hanya muncul di luar aplikasi saat sesi/Talk selesai menjawab, cek token atau unduhan selesai, atau sesi habis — selama aplikasi masih jalan di latar. Di dalam aplikasi banner tidak tampil. Kirim Uji memberi jeda 8 detik supaya sempat keluar aplikasi. Ketuk banner membuka akunnya. Kalau aplikasi ditutup total, dia tidak bisa tahu ada balasan: itu butuh notifikasi server Apple berbayar.")
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
                         } }
                         Kartu { VStack(alignment: .leading, spacing: 10) {
