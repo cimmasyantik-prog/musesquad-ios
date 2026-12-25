@@ -260,7 +260,7 @@ enum UjiAkunAsli {
                     return 'otp-terisi inputs='+inputs.length})()
                     """) { CatatUji.tulis("akun-asli otp: \($0 ?? "-")") }
                     // 4) Tunggu masuk, catat halaman, ketuk Gmail/Hubungkan.
-                    for jeda in [12.0, 22.0, 34.0, 48.0, 64.0] {
+                    for jeda in [12.0, 22.0, 34.0, 48.0, 64.0, 82.0, 100.0] {
                         DispatchQueue.main.asyncAfter(deadline: .now() + jeda) {
                             js("[...document.querySelectorAll('button,a,[role=button]')].map(e=>((e.getAttribute('aria-label')||'')+'|'+(e.innerText||'').trim().slice(0,40))).filter(x=>x.length>1).slice(0,40).join(' ;; ')") {
                                 CatatUji.tulis("akun-asli tombol: \(String(describing: $0 ?? "-").prefix(600))")
@@ -275,6 +275,7 @@ enum UjiAkunAsli {
                                   els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120) ||
                                   els.find(e=>/^(pengaturan|settings)$/i.test((e.innerText||'').trim())) ||
                                   [...document.querySelectorAll('div,li,span')].find(e=>/^(pengaturan|settings)$/i.test((e.innerText||'').trim()) && e.children.length===0) ||
+                                  [...document.querySelectorAll('div,span,button')].find(e=>/hubungkan untuk melihat konektor/i.test(e.innerText||'') && e.children.length===0) ||
                                   els.find(e=>/konektor|connector|hubungkan/i.test((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')) && (e.innerText||'').length<120) ||
                                   document.querySelector('button[aria-label*=obrolan i],button[aria-label*=menu i]');
                             if(g && /^gmail$/i.test((g.innerText||'').trim())){
