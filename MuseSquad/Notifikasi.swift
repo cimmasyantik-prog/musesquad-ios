@@ -10,10 +10,21 @@ import UserNotifications
 final class NotifikasiLokal: NSObject, UNUserNotificationCenterDelegate {
     static let bersama = NotifikasiLokal()
     static let namaBukaAkun = Notification.Name("ms.bukaAkunDariNotifikasi")
+    static let kategoriBalas = "ms.balas"
+    static let aksiBalas = "ms.balas.kirim"
     private var jumlahBadge = 0
+    private var mesinBalas: [MesinTalk] = []
 
     func pasang() {
         UNUserNotificationCenter.current().delegate = self
+        // Balas langsung dari banner: tahan/geser notifikasi, ketik, kirim
+        // ke akun terkait tanpa membuka aplikasi.
+        let balas = UNTextInputNotificationAction(
+            identifier: Self.aksiBalas, title: "Balas", options: [],
+            textInputButtonTitle: "Kirim", textInputPlaceholder: "Tulis balasan…")
+        let kategori = UNNotificationCategory(identifier: Self.kategoriBalas,
+                                              actions: [balas], intentIdentifiers: [], options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([kategori])
     }
     func mintaIzin() {
         pasang()
@@ -41,7 +52,10 @@ final class NotifikasiLokal: NSObject, UNUserNotificationCenterDelegate {
             if !diDalamAplikasi || jedaDetik > 0 { konten.sound = .default }
             self.jumlahBadge += 1
             konten.badge = NSNumber(value: self.jumlahBadge)
-            if let id = akunId { konten.userInfo = ["akunId": id.uuidString] }
+            if let id = akunId {
+                konten.userInfo = ["akunId": id.uuidString]
+                konten.categoryIdentifier = Self.kategoriBalas
+            }
             let trigger: UNNotificationTrigger? = jedaDetik > 0
                 ? UNTimeIntervalNotificationTrigger(timeInterval: jedaDetik, repeats: false)
                 : nil
@@ -63,13 +77,42 @@ final class NotifikasiLokal: NSObject, UNUserNotificationCenterDelegate {
             h([.banner, .sound, .badge])
         }
     }
-    // Ketuk notifikasi -> buka akun terkait.
+    // Ketuk notifikasi -> buka akun terkait. Aksi Balas -> kirim teks ke
+    // akun itu lewat mesin Talk di latar (region VPN + bahasa id-ID tetap
+    // dari buatWebView/permintaanRegion), lalu notifikasi susulan di luar
+    // aplikasi berisi balasan akun atau alasan gagalnya.
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
                                 withCompletionHandler h: @escaping () -> Void) {
-        if let s = r.notification.request.content.userInfo["akunId"] as? String {
+        let akunIdStr = r.notification.request.content.userInfo["akunId"] as? String
+        if r.actionIdentifier == Self.aksiBalas,
+           let teks = (r as? UNTextInputNotificationResponse)?.userText
+               .trimmingCharacters(in: .whitespacesAndNewlines), !teks.isEmpty,
+           let s = akunIdStr, let id = UUID(uuidString: s) {
+            balasDariNotifikasi(akunId: id, teks: teks)
+        } else if let s = akunIdStr, r.actionIdentifier == UNNotificationDefaultActionIdentifier {
             NotificationCenter.default.post(name: Self.namaBukaAkun, object: nil, userInfo: ["akunId": s])
         }
         bersihkanBadge()
         h()
+    }
+    private func balasDariNotifikasi(akunId: UUID, teks: String) {
+        let daftar = (UserDefaults.standard.data(forKey: "ms.akun"))
+            .flatMap { try? JSONDecoder().decode([Akun].self, from: $0) } ?? []
+        guard let akun = daftar.first(where: { $0.id == akunId }) else {
+            kirim(judul: "MuseSquad", isi: "Balasan gagal: akun tidak ditemukan")
+            return
+        }
+        let mesin = MesinTalk()
+        mesinBalas.append(mesin)
+        mesin.kirim(akun: akun, prompt: teks, progres: { _ in }) { [weak self] hasil in
+            guard let self else { return }
+            self.mesinBalas.removeAll { $0 === mesin }
+            switch hasil {
+            case .success(let t):
+                self.kirim(judul: akun.nama, isi: t, akunId: akun.id)
+            case .failure(let e):
+                self.kirim(judul: akun.nama, isi: "Balasan gagal terkirim: \(e.localizedDescription)", akunId: akun.id)
+            }
+        }
     }
 }
