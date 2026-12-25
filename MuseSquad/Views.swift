@@ -173,6 +173,13 @@ struct SesiAkunView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    // Refresh di header aplikasi, BUKAN melayang di atas halaman
+                    // web — tidak menutupi ikon call muse.ai kanan atas.
+                    Button { SesiWeb.untuk(akunAktif).webView?.reload() } label: {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                            .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+                    }
+                    .accessibilityLabel("Muat ulang sesi")
                 }
                 .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
                 HStack(spacing: 6) {
@@ -333,14 +340,6 @@ struct SesiIsiView: View {
                 }
                 Spacer()
             }
-            HStack(spacing: 6) {
-                if sesi.memuat { ProgressView().tint(.white).scaleEffect(0.75) }
-                Button { sesi.webView?.reload() } label: {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.9))
-                        .frame(width: 32, height: 32).background(Color.black.opacity(0.55)).clipShape(Circle())
-                }
-            }
-            .padding(.top, 8).padding(.trailing, 10)
         }
         .sheet(item: Binding(get: { sesi.gambarDiketuk.map { GambarKirim(src: $0) } },
                              set: { if $0 == nil { sesi.gambarDiketuk = nil } })) { g in

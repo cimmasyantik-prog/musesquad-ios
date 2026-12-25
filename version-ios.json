@@ -1,5 +1,5 @@
 {
- "version": "1.0.6",
- "notes": "Semua sesi akun dan Talk ikut region VPN aktif di iPhone: zona waktu dan bahasa yang dibaca halaman muse.ai mengikuti VPN (mis. Europe/Amsterdam + nl-NL), bukan lagi zona perangkat Asia/Makassar. Ganti negara VPN, semua sesi diperbarui dan dimuat ulang otomatis.",
- "ipaUrl": "https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.6/MuseSquad-v1.0.6-unsigned.ipa"
+ "version": "1.0.7",
+ "notes": "Tombol refresh sesi dipindah ke header aplikasi di samping pill dropdown ganti sesi, tidak lagi melayang di atas halaman muse.ai sehingga tidak menutupi ikon call kanan atas.",
+ "ipaUrl": "https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.7/MuseSquad-v1.0.7-unsigned.ipa"
 }
