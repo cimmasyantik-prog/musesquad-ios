@@ -254,7 +254,7 @@ enum UjiAkunAsli {
                     return 'otp-terisi inputs='+inputs.length})()
                     """) { CatatUji.tulis("akun-asli otp: \($0 ?? "-")") }
                     // 4) Tunggu masuk, catat halaman, ketuk Gmail/Hubungkan.
-                    for jeda in [12.0, 25.0, 40.0] {
+                    for jeda in [12.0, 22.0, 34.0, 48.0, 64.0] {
                         DispatchQueue.main.asyncAfter(deadline: .now() + jeda) {
                             js("(document.body?document.body.innerText:'').slice(0,300).replace(/\\s+/g,' ')") {
                                 CatatUji.tulis("akun-asli halaman: \(String(describing: $0 ?? "-").prefix(220))")
@@ -262,8 +262,13 @@ enum UjiAkunAsli {
                             js("""
                             (function(){var els=[...document.querySelectorAll('button,a,[role=button],div')];
                             var g=els.find(e=>/^gmail$/i.test((e.innerText||'').trim())) ||
-                                  els.find(e=>/hubungkan.*gmail|gmail/i.test(e.innerText||'') && (e.innerText||'').length<120);
-                            if(g){g.click();return 'klik-gmail: '+(g.innerText||'').slice(0,80)}
+                                  els.find(e=>/jelajahi semua|explore all/i.test(e.innerText||'')) ||
+                                  els.find(e=>/hubungkan aplikasi|connect.*app/i.test(e.innerText||'') && (e.innerText||'').length<120);
+                            if(g && /^gmail$/i.test((g.innerText||'').trim())){
+                              var row=g; for(var k=0;k<6&&row;k++){var hb=[...(row.querySelectorAll?row.querySelectorAll('button,a,[role=button]'):[])].find(e=>/hubungkan|connect/i.test(e.innerText||''));
+                                if(hb){hb.click();return 'klik-hubungkan-gmail'} row=row.parentElement;}
+                              g.click();return 'klik-label-gmail'}
+                            if(g){g.click();return 'klik: '+(g.innerText||'').slice(0,80)}
                             return 'gmail-tidak-ditemukan'})()
                             """) { CatatUji.tulis("akun-asli \($0 ?? "-")") }
                         }

@@ -742,6 +742,7 @@ struct WebAkunView: UIViewRepresentable {
             periksaIsiHalaman(w)
         }
         func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
+            if (e as NSError).code == NSURLErrorCancelled || (e as NSError).code == 102 { return }
             sesi.memuat = false; sesi.progresMuat = 0
             sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
             if !(w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
@@ -749,6 +750,7 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+            if (e as NSError).code == NSURLErrorCancelled || (e as NSError).code == 102 { return }
             sesi.memuat = false; sesi.progresMuat = 0
             sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
             if !(w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
