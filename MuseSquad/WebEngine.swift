@@ -351,6 +351,13 @@ final class SesiWeb: ObservableObject {
     @Published var berkasUnduhan: URL?
     @Published var tampilBagikan = false
     @Published var sesiHabis = false
+    /// Tautan skema aplikasi luar (mis. googlegmail://, tel:) yang ditahan:
+    /// ditampilkan sebagai pilihan jujur di dalam aplikasi, tidak langsung
+    /// melempar pengguna keluar ke aplikasi iPhone/Safari.
+    @Published var tautanLuar: URL?
+    /// Host halaman sesi saat ini, untuk tombol kembali ke Muse sesudah
+    /// menghubungkan Gmail/Kalender/OAuth di webview yang sama.
+    @Published var hostSaatIni = ""
     /// Kunci region yang skripnya sudah terpasang di webview ini.
     var regionDiterapkan: String?
     weak var webView: WKWebView?
@@ -464,9 +471,24 @@ struct WebAkunView: UIViewRepresentable {
         }
         func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if a.shouldPerformDownload { decisionHandler(.download); return }
-            if let skema = a.request.url?.scheme?.lowercased(), skema == "blob" || skema == "data" {
+            let skema = a.request.url?.scheme?.lowercased() ?? ""
+            if skema == "blob" || skema == "data" {
                 // Blob/data ditangkap skrip document-start; navigasi langsung tidak bisa diunduh WebKit.
                 decisionHandler(.cancel); return
+            }
+            // Hubungkan aplikasi lain (Gmail/Google Kalender/OAuth) tetap di
+            // webview sesi akun ini: semua http/https — termasuk universal
+            // link mail.google.com/calendar.google.com/accounts.google.com —
+            // dimuat di sini, tidak dilempar ke aplikasi iPhone/Safari.
+            // Skema khusus aplikasi (googlegmail://, googlecalendar://,
+            // tel:, mailto:, intent:, dst.) ditahan dan ditampilkan sebagai
+            // pilihan jujur di dalam aplikasi.
+            if !["http", "https", "about", ""].contains(skema) {
+                decisionHandler(.cancel)
+                if let u = a.request.url {
+                    DispatchQueue.main.async { self.sesi.tautanLuar = u }
+                }
+                return
             }
             // Navigasi utama GET: paksa Accept-Language region jaringan
             // (WebKit bawaan mengirim bahasa perangkat). POST tidak disentuh.
@@ -513,6 +535,7 @@ struct WebAkunView: UIViewRepresentable {
         func webView(_ w: WKWebView, didCommit n: WKNavigation!) { sesi.progresMuat = 0.55 }
         func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
             sesi.memuat = false; sesi.progresMuat = 1; sesi.bisaKembali = w.canGoBack
+            sesi.hostSaatIni = w.url?.host?.lowercased() ?? ""
             let u = (w.url?.absoluteString ?? "").lowercased()
             sesi.sesiHabis = u.contains("login") || u.contains("sign-in") || u.contains("signin")
         }
@@ -525,7 +548,17 @@ struct WebAkunView: UIViewRepresentable {
             sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
         }
         func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-            if a.targetFrame == nil, let u = a.request.url { w.load(permintaanRegion(u)) }
+            // Popup/window.open (OAuth hubungkan Gmail/Kalender) dimuat di
+            // webview sesi yang sama, bukan jendela/aplikasi luar. Skema
+            // aplikasi ditahan jadi pilihan di dalam aplikasi.
+            if a.targetFrame == nil, let u = a.request.url {
+                let skema = u.scheme?.lowercased() ?? ""
+                if ["http", "https", "about", ""].contains(skema) {
+                    w.load(permintaanRegion(u))
+                } else {
+                    DispatchQueue.main.async { self.sesi.tautanLuar = u }
+                }
+            }
             return nil
         }
         func webView(_ w: WKWebView, navigationResponse r: WKNavigationResponse, didBecome download: WKDownload) {

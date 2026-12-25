@@ -341,6 +341,34 @@ struct SesiIsiView: View {
                 Spacer()
             }
         }
+        .overlay(alignment: .topLeading) {
+            // Sesudah menghubungkan Gmail/Kalender/OAuth di webview yang
+            // sama, tombol ini mengembalikan ke halaman Muse sebelumnya.
+            if sesi.bisaKembali && !sesi.hostSaatIni.isEmpty && !sesi.hostSaatIni.hasSuffix("muse.ai") {
+                Button { sesi.webView?.goBack() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left").font(.caption.weight(.bold))
+                        Text("Kembali ke Muse").font(.footnote.weight(.semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.black.opacity(0.78)).clipShape(Capsule())
+                }
+                .padding(.leading, 12).padding(.top, 10)
+            }
+        }
+        .confirmationDialog("Tautan aplikasi luar",
+                            isPresented: Binding(get: { sesi.tautanLuar != nil },
+                                                 set: { if !$0 { sesi.tautanLuar = nil } }),
+                            titleVisibility: .visible) {
+            Button("Tetap di sesi ini", role: .cancel) { sesi.tautanLuar = nil }
+            Button("Buka aplikasi iPhone") {
+                if let u = sesi.tautanLuar { UIApplication.shared.open(u) }
+                sesi.tautanLuar = nil
+            }
+        } message: {
+            Text("Halaman meminta membuka aplikasi lain di iPhone (\(sesi.tautanLuar?.scheme ?? "")://). Menghubungkan Gmail/Google Kalender bisa selesai di dalam sesi ini tanpa keluar. Buka aplikasi iPhone hanya kalau memang Bos mau.")
+        }
         .sheet(item: Binding(get: { sesi.gambarDiketuk.map { GambarKirim(src: $0) } },
                              set: { if $0 == nil { sesi.gambarDiketuk = nil } })) { g in
             PenampilGambar(src: g.src, akun: akun)
