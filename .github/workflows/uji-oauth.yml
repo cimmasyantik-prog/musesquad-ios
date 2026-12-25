@@ -1,6 +1,9 @@
 name: Uji OAuth simulator
 on:
   workflow_dispatch:
+    inputs:
+      modes:
+        default: 'langsung redirect popup'
 jobs:
   uji:
     runs-on: macos-15
@@ -40,7 +43,7 @@ jobs:
           PYEOF
           python3 /tmp/redirect.py &
           sleep 1
-          for MODE in langsung redirect popup; do
+          for MODE in ${{ inputs.modes }}; do
             xcrun simctl terminate booted com.cimma.musesquad || true
             sleep 2
             xcrun simctl launch booted com.cimma.musesquad -ujiOAuth "$MODE"

@@ -170,8 +170,9 @@ struct UjiOAuthView: View {
                     // redirect server muse.ai -> accounts.google.com.
                     wv.load(URLRequest(url: URL(string: "http://127.0.0.1:8765/redirect")!))
                 case "popup":
+                    wv.stopLoading()
                     wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Halaman connect contoh</h1><script>setTimeout(function(){window.open('\(Self.urlGoogle.absoluteString)','_blank')},800)</script></body></html>",
-                                      baseURL: URL(string: "https://muse.ai"))
+                                      baseURL: nil)
                 default:
                     wv.load(URLRequest(url: Self.urlGoogle))
                 }
