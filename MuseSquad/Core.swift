@@ -48,7 +48,8 @@ final class RegionOtomatis: ObservableObject {
     @Published var terdeteksi = false
     private let monitor = NWPathMonitor()
     private let antre = DispatchQueue(label: "region.monitor")
-    private var pewaktu: Timer?
+    private var cekTerakhir: Date?
+    private var sedangCek = false
     /// Negara jaringan -> (zona waktu ibu kota, bahasa setempat). Selaras, tidak dicampur perangkat.
     static let peta: [String: (String, String)] = [
         "NL": ("Europe/Amsterdam", "nl_NL"),
@@ -141,21 +142,27 @@ final class RegionOtomatis: ObservableObject {
         return (m.0, m.1)
     }
     init() {
+        // Ringan di jaringan/VPN: TIDAK ada polling berkala. Cek hanya saat
+        // jaringan berubah, aplikasi kembali ke depan, atau tombol manual.
         monitor.pathUpdateHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.perbarui() }
+            DispatchQueue.main.async { self?.perbarui(paksa: true) }
         }
         monitor.start(queue: antre)
-        perbarui()
-        // VPN HP ganti negara tidak selalu memicu NWPathMonitor: periksa IP keluar berkala.
-        pewaktu = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.perbarui() }
+        perbarui(paksa: true)
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.perbarui()
         }
     }
-    func perbarui() {
+    func perbarui(paksa: Bool = false) {
+        // Cache 2 menit: panggilan beruntun dari banyak layar tidak jadi
+        // banyak permintaan jaringan. paksa = jaringan berubah/manual.
+        if sedangCek { return }
+        if !paksa, let t = cekTerakhir, Date().timeIntervalSince(t) < 120 { return }
         guard let url = URL(string: "https://api.country.is/") else { return }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 10
+        sedangCek = true; cekTerakhir = Date()
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 6
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            DispatchQueue.main.async { self?.sedangCek = false }
             guard let data = data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let kode = (obj["country"] as? String)?.uppercased() else { return }
@@ -182,6 +189,13 @@ final class AppStore: ObservableObject {
     @Published var tema: Tema = .ungu
     @Published var pinAktif: Bool = false
     @Published var terkunci: Bool = false
+    /// Status sesi per akun untuk dropdown: menjawab / terhubung / sesi habis / gagal.
+    @Published var statusSesi: [UUID: String] = [:]
+    func setStatusSesi(_ a: Akun, _ s: String) { statusSesi[a.id] = s }
+    func statusTampil(_ a: Akun) -> String {
+        if let s = statusSesi[a.id] { return s }
+        return a.terakhirDibuka != nil ? "Terhubung" : "Belum dibuka"
+    }
     static let urlMuse = URL(string: "https://muse.ai")!
     init() { muat(); terkunci = pinAktif }
     func simpan() {

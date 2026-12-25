@@ -53,6 +53,8 @@ extension View {
 struct MuseSquadApp: App {
     @StateObject private var store = AppStore()
     @StateObject private var region = RegionOtomatis()
+    @State private var tabDipilih = 0
+    @Environment(\.scenePhase) private var faseAplikasi
     init() {
         let tampilan = UITabBarAppearance()
         tampilan.configureWithOpaqueBackground()
@@ -79,14 +81,21 @@ struct MuseSquadApp: App {
             if store.terkunci {
                 KunciView().environmentObject(store)
             } else {
-                TabView {
-                    AkunView().tabItem { Label("Akun", systemImage: "person.3.fill") }
-                    TalkView().tabItem { Label("Talk", systemImage: "bubble.left.and.bubble.right.fill") }
-                    LainnyaView().tabItem { Label("Lainnya", systemImage: "square.grid.2x2.fill") }
+                TabView(selection: $tabDipilih) {
+                    AkunView().tabItem { Label("Akun", systemImage: "person.3.fill") }.tag(0)
+                    TalkView().tabItem { Label("Talk", systemImage: "bubble.left.and.bubble.right.fill") }.tag(1)
+                    LainnyaView().tabItem { Label("Lainnya", systemImage: "square.grid.2x2.fill") }.tag(2)
                 }
                 .environmentObject(store).environmentObject(region)
                 .tint(Color(red: 0.55, green: 0.45, blue: 1.0))
                 .preferredColorScheme(.dark)
+                .onAppear { NotifikasiLokal.bersama.mintaIzin() }
+                .onReceive(NotificationCenter.default.publisher(for: NotifikasiLokal.namaBukaAkun)) { _ in
+                    tabDipilih = 0
+                }
+                .onChange(of: faseAplikasi) { fase in
+                    if fase == .active { NotifikasiLokal.bersama.bersihkanBadge() }
+                }
             }
         }
     }

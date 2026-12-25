@@ -86,6 +86,7 @@ struct LainnyaView: View {
     @State private var urlPembaruan = ""
     @State private var versiPembaruan = ""
     @State private var cekPembaruanJalan = false
+    @State private var statusNotifikasi = "Memeriksa izin notifikasi…"
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -155,6 +156,9 @@ struct LainnyaView: View {
                                                     status = info.hasPrefix("Tidak terbaca")
                                                         ? "Cek token \(akun.nama) gagal — bisa dicoba lagi"
                                                         : "Cek token \(akun.nama) selesai"
+                                                    NotifikasiLokal.bersama.kirim(judul: akun.nama,
+                                                        isi: info.hasPrefix("Tidak terbaca") ? "Cek token gagal — bisa dicoba lagi" : "Cek token selesai: \(info)",
+                                                        akunId: akun.id)
                                                 }
                                             }
                                         }.buttonStyle(.bordered)
@@ -192,6 +196,21 @@ struct LainnyaView: View {
                             }.buttonStyle(.bordered)
                         } }
                         Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Notifikasi").font(.headline).foregroundColor(.white)
+                            Text(statusNotifikasi).font(.caption).foregroundColor(.white.opacity(0.7))
+                            HStack {
+                                Button("Aktifkan Notifikasi") {
+                                    NotifikasiLokal.bersama.mintaIzin()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { perbaruiStatusNotifikasi() }
+                                }.buttonStyle(.borderedProminent)
+                                Button("Kirim Uji") {
+                                    NotifikasiLokal.bersama.kirim(judul: "MuseSquad", isi: "Notifikasi banner bekerja", paksa: true)
+                                }.buttonStyle(.bordered)
+                            }
+                            Text("Banner muncul di luar aplikasi saat sesi/Talk selesai menjawab, cek token atau unduhan selesai, atau sesi habis — selama aplikasi masih jalan di latar. Ketuk banner membuka akunnya. Kalau aplikasi ditutup total, dia tidak bisa tahu ada balasan: itu butuh notifikasi server Apple berbayar.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
                             Text("Pembaruan").font(.headline).foregroundColor(.white)
                             Text("Versi terpasang: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
@@ -222,6 +241,7 @@ struct LainnyaView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .tombolSelesaiKeyboard()
+            .onAppear { perbaruiStatusNotifikasi() }
             .navigationTitle("Lainnya")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $bagikan) { b in BagikanView(url: b.url) }
@@ -240,6 +260,15 @@ struct LainnyaView: View {
                     }
                 case .failure(let e): status = "Impor gagal: \(e.localizedDescription)"
                 }
+            }
+        }
+    }
+    func perbaruiStatusNotifikasi() {
+        NotifikasiLokal.bersama.statusIzin { s in
+            switch s {
+            case .authorized, .provisional, .ephemeral: statusNotifikasi = "Izin notifikasi: aktif"
+            case .denied: statusNotifikasi = "Izin notifikasi: ditolak — aktifkan di Pengaturan iPhone > MuseSquad > Notifikasi"
+            default: statusNotifikasi = "Izin notifikasi: belum diminta"
             }
         }
     }
@@ -321,13 +350,20 @@ struct LainnyaView: View {
         if indeks >= tujuan.count { return }
         let akun = tujuan[indeks]; let id = UUID()
         store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim")); store.simpan()
+        store.setStatusSesi(akun, "Menjawab di Talk")
         mesin.kirim(akun: akun, prompt: prompt, progres: { s in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
         }) { hasil in
             DispatchQueue.main.async {
                 switch hasil {
-                case .success(let t): store.perbaruiPesan(id: id, teks: t, status: "selesai")
-                case .failure(let e): store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                case .success(let t):
+                    store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                    store.setStatusSesi(akun, "Terhubung")
+                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
+                case .failure(let e):
+                    store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                    store.setStatusSesi(akun, "Gagal")
+                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
                 }
                 kirimKe(tujuan, prompt: prompt, indeks: indeks + 1)
             }
@@ -347,6 +383,7 @@ struct LainnyaView: View {
         let id = UUID()
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[Rantai \(indeks + 1)] " + prompt, dariSaya: true))
         store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim")); store.simpan()
+        store.setStatusSesi(akun, "Menjawab di Talk")
         mesin.kirim(akun: akun, prompt: prompt, progres: { s in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
         }) { hasil in
@@ -354,9 +391,13 @@ struct LainnyaView: View {
                 switch hasil {
                 case .success(let t):
                     store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                    store.setStatusSesi(akun, "Terhubung")
+                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
                     langkahRantai(langkah, indeks: indeks + 1, sebelumnya: t)
                 case .failure(let e):
                     store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                    store.setStatusSesi(akun, "Gagal")
+                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Rantai berhenti: \(e.localizedDescription)", akunId: akun.id)
                     status = "Rantai berhenti di langkah \(indeks + 1)"
                 }
             }

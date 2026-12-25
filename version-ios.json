@@ -1,5 +1,5 @@
 {
- "version": "1.0.4",
- "notes": "Unduhan blob/data dari sesi diperbaiki menyeluruh + Cek Pembaruan dalam aplikasi.",
- "ipaUrl": "https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.4/MuseSquad-v1.0.4-unsigned.ipa"
+ "version": "1.0.5",
+ "notes": "Dropdown ganti sesi di header + notifikasi banner saat sesi menjawab/token/unduhan selesai/sesi habis. Region lebih ringan, tanpa polling 20 detik.",
+ "ipaUrl": "https://github.com/cimmasyantik-prog/musesquad-ios/releases/download/v1.0.5/MuseSquad-v1.0.5-unsigned.ipa"
 }

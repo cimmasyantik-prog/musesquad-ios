@@ -45,7 +45,7 @@ struct StripRegion: View {
                     .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button { region.perbarui() } label: {
+            Button { region.perbarui(paksa: true) } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundColor(.white.opacity(0.8))
                     .frame(width: 32, height: 32).background(Color.white.opacity(0.08)).clipShape(Circle())
             }
@@ -58,8 +58,9 @@ struct AkunView: View {
     @State private var tambah = false
     @State private var namaBaru = ""
     @State private var emailBaru = ""
+    @State private var jalur: [UUID] = []
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $jalur) {
             ZStack {
                 LatarElegan()
                 ScrollView {
@@ -76,7 +77,7 @@ struct AkunView: View {
                             }
                         }
                         ForEach(store.akunList) { akun in
-                            NavigationLink { SesiAkunView(akun: akun) } label: {
+                            NavigationLink(value: akun.id) {
                                 Kartu {
                                     HStack(spacing: 14) {
                                         AvatarAkun(nama: akun.nama)
@@ -107,6 +108,17 @@ struct AkunView: View {
             .toolbar {
                 Button { tambah = true } label: { Image(systemName: "plus.circle.fill").font(.title3) }
             }
+            .navigationDestination(for: UUID.self) { id in
+                if let akun = store.akunList.first(where: { $0.id == id }) {
+                    SesiAkunView(akunAwal: akun)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NotifikasiLokal.namaBukaAkun)) { n in
+                if let s = n.userInfo?["akunId"] as? String, let id = UUID(uuidString: s),
+                   store.akunList.contains(where: { $0.id == id }) {
+                    jalur = [id]
+                }
+            }
             .alert("Tambah Akun", isPresented: $tambah) {
                 TextField("Nama akun", text: $namaBaru)
                 TextField("Email (opsional)", text: $emailBaru)
@@ -125,32 +137,161 @@ struct SesiAkunView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var region: RegionOtomatis
     @Environment(\.dismiss) private var tutup
-    let akun: Akun
-    @StateObject private var sesi: SesiWeb
-    init(akun: Akun) { self.akun = akun; _sesi = StateObject(wrappedValue: SesiWeb(akun)) }
+    @State private var akunAktif: Akun
+    @State private var dropdownTerbuka = false
+    @State private var tambah = false
+    @State private var namaBaru = ""
+    @State private var emailBaru = ""
+    init(akunAwal: Akun) { _akunAktif = State(initialValue: akunAwal) }
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button { tutup() } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
-                        .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Button { tutup() } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                            .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+                    }
+                    // Pill akun aktif: ketuk membuka dropdown ganti sesi.
+                    Button { withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { dropdownTerbuka.toggle() } } label: {
+                        HStack(spacing: 9) {
+                            ZStack(alignment: .bottomTrailing) {
+                                AvatarAkun(nama: akunAktif.nama, ukuran: 34)
+                                Circle().fill(warnaStatus(store.statusTampil(akunAktif)))
+                                    .frame(width: 10, height: 10)
+                                    .overlay(Circle().stroke(Color(red: 0.06, green: 0.06, blue: 0.11), lineWidth: 2))
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(akunAktif.nama).font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                                Text("Sesi aktif · ketuk untuk ganti").font(.system(size: 11)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
+                            Image(systemName: dropdownTerbuka ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 12, weight: .bold)).foregroundColor(.white.opacity(0.85))
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(dropdownTerbuka ? AnyShapeStyle(store.tema.gradien) : AnyShapeStyle(Color.white.opacity(0.08)))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                AvatarAkun(nama: akun.nama, ukuran: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(akun.nama).font(.system(size: 16, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
+                HStack(spacing: 6) {
+                    Image(systemName: "globe").font(.system(size: 11)).foregroundColor(.green)
                     Text("\(region.kodeNegara) \(region.negara) · \(region.zonaWaktu) · \(region.bahasa)")
-                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.6)).lineLimit(1)
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+                    Spacer(minLength: 4)
                 }
-                Spacer(minLength: 4)
-                if sesi.memuat { ProgressView().tint(.white).scaleEffect(0.8) }
-                Button { sesi.webView?.reload() } label: {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundColor(.white.opacity(0.85))
-                        .frame(width: 34, height: 34).background(Color.white.opacity(0.08)).clipShape(Circle())
+                .padding(.horizontal, 14).padding(.bottom, 8)
+                .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5) }
+                SesiIsiView(akun: akunAktif)
+                    .id(akunAktif.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(Color(red: 0.06, green: 0.06, blue: 0.11))
+            if dropdownTerbuka {
+                Color.black.opacity(0.45).ignoresSafeArea()
+                    .onTapGesture { withAnimation { dropdownTerbuka = false } }
+                kartuDropdown
+                    .padding(.horizontal, 12).padding(.top, 104)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear { store.tandaiDibuka(akunAktif); region.perbarui() }
+        .alert("Tambah Akun", isPresented: $tambah) {
+            TextField("Nama akun", text: $namaBaru)
+            TextField("Email (opsional)", text: $emailBaru)
+            Button("Batal", role: .cancel) {}
+            Button("Tambah") {
+                if !namaBaru.trimmingCharacters(in: .whitespaces).isEmpty {
+                    akunAktif = store.tambah(nama: namaBaru, email: emailBaru)
+                    namaBaru = ""; emailBaru = ""
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color(red: 0.06, green: 0.06, blue: 0.11))
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5) }
+        }
+    }
+    func warnaStatus(_ s: String) -> Color {
+        switch s {
+        case "Menjawab di Talk", "Mengirim…": return .yellow
+        case "Sesi habis", "Gagal": return .red
+        case "Terhubung": return .green
+        default: return .gray
+        }
+    }
+    var kartuDropdown: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("GANTI SESI · \(store.akunList.count) akun")
+                .font(.caption2.weight(.bold)).foregroundColor(.white.opacity(0.55))
+                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(store.akunList) { akun in
+                        Button {
+                            withAnimation { dropdownTerbuka = false }
+                            if akun.id != akunAktif.id {
+                                akunAktif = akun; store.tandaiDibuka(akun)
+                            }
+                        } label: {
+                            HStack(spacing: 11) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    AvatarAkun(nama: akun.nama, ukuran: 38)
+                                    Circle().fill(warnaStatus(store.statusTampil(akun)))
+                                        .frame(width: 10, height: 10)
+                                        .overlay(Circle().stroke(Color(red: 0.10, green: 0.10, blue: 0.16), lineWidth: 2))
+                                }
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(akun.nama).font(.subheadline.weight(.semibold)).foregroundColor(.white).lineLimit(1)
+                                    Text(akun.id == akunAktif.id ? "Aktif sekarang" : store.statusTampil(akun))
+                                        .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(1)
+                                }
+                                Spacer()
+                                if akun.id == akunAktif.id {
+                                    Image(systemName: "checkmark").font(.subheadline.weight(.bold)).foregroundColor(.green)
+                                }
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(akun.id == akunAktif.id ? Color.white.opacity(0.09) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+            Divider().background(Color.white.opacity(0.1)).padding(.horizontal, 12)
+            Button {
+                withAnimation { dropdownTerbuka = false }
+                tambah = true
+            } label: {
+                HStack(spacing: 11) {
+                    Image(systemName: "plus.circle.fill").font(.title3).foregroundColor(.white.opacity(0.85))
+                        .frame(width: 38, height: 38)
+                    Text("Tambah akun").font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                    Spacer()
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 6)
+        }
+        .background(Color(red: 0.10, green: 0.10, blue: 0.16).opacity(0.98))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.12)))
+        .shadow(color: .black.opacity(0.5), radius: 22, y: 10)
+    }
+}
+
+/// Isi sesi satu akun (webview + banner unduhan). Dibuat ulang tiap ganti akun
+/// lewat .id(akun.id) supaya sesi tidak tercampur.
+struct SesiIsiView: View {
+    @EnvironmentObject var store: AppStore
+    let akun: Akun
+    @StateObject private var sesi: SesiWeb
+    @State private var sudahLaporHabis = false
+    init(akun: Akun) { self.akun = akun; _sesi = StateObject(wrappedValue: SesiWeb.untuk(akun)) }
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
             WebAkunView(sesi: sesi)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
@@ -177,10 +318,43 @@ struct SesiAkunView: View {
                 .sheet(isPresented: $sesi.tampilBagikan) {
                     if let b = sesi.berkasUnduhan { BagikanView(url: b) }
                 }
+            VStack(spacing: 0) {
+                if sesi.memuat {
+                    ProgressView(value: max(0.05, sesi.progresMuat)).tint(.green)
+                        .background(Color.white.opacity(0.15))
+                    HStack(spacing: 8) {
+                        ProgressView().tint(.white).scaleEffect(0.7)
+                        Text("Memuat sesi… kalau VPN lambat ini bisa lama, gambar dimuat bertahap dari cache")
+                            .font(.caption).foregroundColor(.white.opacity(0.85)).lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Color.black.opacity(0.72))
+                }
+                Spacer()
+            }
+            HStack(spacing: 6) {
+                if sesi.memuat { ProgressView().tint(.white).scaleEffect(0.75) }
+                Button { sesi.webView?.reload() } label: {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.9))
+                        .frame(width: 32, height: 32).background(Color.black.opacity(0.55)).clipShape(Circle())
+                }
+            }
+            .padding(.top, 8).padding(.trailing, 10)
         }
-        .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
-        .onAppear { store.tandaiDibuka(akun); region.perbarui() }
+        .sheet(item: Binding(get: { sesi.gambarDiketuk.map { GambarKirim(src: $0) } },
+                             set: { if $0 == nil { sesi.gambarDiketuk = nil } })) { g in
+            PenampilGambar(src: g.src, akun: akun)
+        }
+        .onChange(of: sesi.sesiHabis) { habis in
+            if habis && !sudahLaporHabis {
+                sudahLaporHabis = true
+                store.setStatusSesi(akun, "Sesi habis")
+                NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Sesi habis — buka untuk login ulang", akunId: akun.id)
+            } else if !habis {
+                store.setStatusSesi(akun, "Terhubung")
+            }
+        }
     }
 }
 
@@ -254,16 +428,126 @@ struct TalkView: View {
         let akun = tujuan[indeks]
         let id = UUID()
         store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim"))
-        store.simpan()
+        store.simpan(); store.setStatusSesi(akun, "Menjawab di Talk")
         mesin.kirim(akun: akun, prompt: prompt, progres: { sebagian in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: sebagian, status: "menjawab") }
         }) { hasil in
             DispatchQueue.main.async {
                 switch hasil {
-                case .success(let t): store.perbaruiPesan(id: id, teks: t, status: "selesai")
-                case .failure(let e): store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                case .success(let t):
+                    store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                    store.setStatusSesi(akun, "Terhubung")
+                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
+                case .failure(let e):
+                    store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                    store.setStatusSesi(akun, "Gagal")
+                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
                 }
                 kirimBerurutan(tujuan, prompt: prompt, indeks: indeks + 1)
+            }
+        }
+    }
+}
+
+
+struct GambarKirim: Identifiable { var id: String { String(src.prefix(200)) }; let src: String }
+
+/// Penampil gambar ketuk: progres unduh, ulang kalau gagal, simpan/bagikan.
+/// Gambar besar/blob ditangani; tidak pernah layar hitam tanpa status.
+struct PenampilGambar: View {
+    let src: String
+    let akun: Akun
+    @Environment(\.dismiss) private var tutup
+    @State private var gambar: UIImage?
+    @State private var progres: Double = 0
+    @State private var status = "Mengunduh gambar…"
+    @State private var gagal = false
+    @State private var bagikan: BerkasKirim?
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let g = gambar {
+                ScrollView([.horizontal, .vertical]) {
+                    Image(uiImage: g).resizable().scaledToFit()
+                        .frame(maxWidth: UIScreen.main.bounds.width)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    if gagal {
+                        Image(systemName: "photo.badge.exclamationmark").font(.largeTitle).foregroundColor(.yellow)
+                    } else {
+                        ProgressView(value: progres).tint(.green).frame(width: 220)
+                    }
+                    Text(status).font(.subheadline).foregroundColor(.white.opacity(0.85))
+                        .multilineTextAlignment(.center).padding(.horizontal)
+                    if gagal {
+                        Button("Coba Lagi") { unduh() }.buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            VStack {
+                HStack {
+                    Button { tutup() } label: {
+                        Image(systemName: "xmark").foregroundColor(.white)
+                            .frame(width: 36, height: 36).background(Color.white.opacity(0.15)).clipShape(Circle())
+                    }
+                    Spacer()
+                    if gambar != nil {
+                        Button { simpanBagikan() } label: {
+                            Label("Simpan/Bagikan", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(Color.white.opacity(0.15)).clipShape(Capsule())
+                        }
+                    }
+                }.padding()
+                Spacer()
+            }
+        }
+        .onAppear { unduh() }
+        .sheet(item: $bagikan) { b in BagikanView(url: b.url) }
+    }
+    func simpanBagikan() {
+        guard let g = gambar, let data = g.jpegData(compressionQuality: 0.92) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("gambar-\(Int(Date().timeIntervalSince1970)).jpg")
+        try? data.write(to: url); bagikan = BerkasKirim(url: url)
+    }
+    func unduh() {
+        gagal = false; progres = 0.05; status = "Mengunduh gambar…"
+        if src.hasPrefix("data:") {
+            if let koma = src.firstIndex(of: ","),
+               let data = Data(base64Encoded: String(src[src.index(after: koma)...])),
+               let g = UIImage(data: data) {
+                gambar = g; progres = 1; status = ""
+            } else { gagal = true; status = "Gambar data tidak terbaca" }
+            return
+        }
+        guard let url = URL(string: src) else { gagal = true; status = "Tautan gambar tidak valid"; return }
+        // Cookie sesi akun ikut supaya gambar terlindungi login tetap terbuka.
+        WKWebsiteDataStore(forIdentifier: akun.id).httpCookieStore.getAllCookies { cookies in
+            var req = URLRequest(url: url); req.timeoutInterval = 60
+            let relevan = cookies.filter { c in (url.host ?? "").hasSuffix(c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain) }
+            if !relevan.isEmpty {
+                req.setValue(relevan.map { "\($0.name)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+            }
+            let tugas = URLSession.shared.downloadTask(with: req) { tmp, _, err in
+                DispatchQueue.main.async {
+                    if let tmp = tmp, err == nil, let data = try? Data(contentsOf: tmp), let g = UIImage(data: data) {
+                        gambar = g; progres = 1; status = ""
+                    } else {
+                        gagal = true
+                        status = "Gagal mengunduh gambar: \(err?.localizedDescription ?? "jaringan/VPN lambat")"
+                    }
+                }
+            }
+            tugas.resume()
+            // Progres kasar dari byte diterima (tanpa delegate terpisah).
+            Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { t in
+                if gambar != nil || gagal { t.invalidate(); return }
+                let terima = tugas.countOfBytesReceived
+                let total = tugas.countOfBytesExpectedToReceive
+                if total > 0 { progres = min(0.98, Double(terima) / Double(total)) }
+                else if terima > 0 { status = "Mengunduh gambar… \(terima / 1024) KB" }
             }
         }
     }

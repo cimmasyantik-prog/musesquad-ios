@@ -1,6 +1,29 @@
 import SwiftUI
 import WebKit
 
+let skripGambar = """
+(function(){
+ if(window.__msGambar)return; window.__msGambar=true;
+ function ringankan(){document.querySelectorAll('img').forEach(function(i){
+   if(!i.loading)i.loading='lazy'; i.decoding='async';});}
+ ringankan();
+ new MutationObserver(ringankan).observe(document.documentElement,{childList:true,subtree:true});
+ document.addEventListener('click',function(ev){
+   var img=ev.target&&ev.target.closest?ev.target.closest('img'):null;
+   if(!img||img.closest('a,button'))return;
+   var src=img.currentSrc||img.src||'';
+   if(!src||img.naturalWidth<80)return;
+   ev.preventDefault(); ev.stopPropagation();
+   function kirim(s){try{window.webkit.messageHandlers.gambar.postMessage({src:s,alt:img.alt||''});}catch(e){}}
+   if(src.indexOf('blob:')===0){
+     fetch(src).then(function(r){return r.blob();}).then(function(b){
+       var fr=new FileReader(); fr.onload=function(){kirim(fr.result);}; fr.readAsDataURL(b);
+     }).catch(function(){kirim(src);});
+   } else kirim(src);
+ },true);
+})();
+"""
+
 let skripUnduhan = """
 (function(){
  if(window.__msUnduh)return; window.__msUnduh=true;
@@ -68,6 +91,8 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
     cfg.userContentController.addUserScript(sembunyiBanner)
     if let h = handlerUnduhan {
         cfg.userContentController.add(h, name: "unduhan")
+        cfg.userContentController.add(h, name: "gambar")
+        cfg.userContentController.addUserScript(WKUserScript(source: skripGambar, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         cfg.userContentController.addUserScript(WKUserScript(source: skripUnduhan, injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
     let wv = WKWebView(frame: .zero, configuration: cfg)
@@ -81,11 +106,21 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
 
 final class SesiWeb: ObservableObject {
     let akun: Akun
+    /// Cache per akun: ganti sesi lewat dropdown tidak memuat ulang halaman
+    /// (penting saat VPN lambat) dan cache gambar persisten per data store.
+    private static var cache: [UUID: SesiWeb] = [:]
+    static func untuk(_ akun: Akun) -> SesiWeb {
+        if let ada = cache[akun.id] { return ada }
+        let baru = SesiWeb(akun); cache[akun.id] = baru; return baru
+    }
     @Published var memuat = false
+    @Published var progresMuat: Double = 0
+    @Published var gambarDiketuk: String?
     @Published var bisaKembali = false
     @Published var statusUnduhan = ""
     @Published var berkasUnduhan: URL?
     @Published var tampilBagikan = false
+    @Published var sesiHabis = false
     weak var webView: WKWebView?
     init(_ a: Akun) { akun = a }
 }
@@ -94,6 +129,12 @@ struct WebAkunView: UIViewRepresentable {
     @ObservedObject var sesi: SesiWeb
     func makeCoordinator() -> Koordinator { Koordinator(sesi) }
     func makeUIView(context: Context) -> WKWebView {
+        if let lama = sesi.webView {
+            lama.removeFromSuperview()
+            lama.navigationDelegate = context.coordinator
+            lama.uiDelegate = context.coordinator
+            return lama
+        }
         let wv = buatWebView(akun: sesi.akun, handlerUnduhan: context.coordinator)
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
@@ -140,6 +181,12 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            if m.name == "gambar" {
+                if let d = m.body as? [String: Any], let src = d["src"] as? String {
+                    DispatchQueue.main.async { self.sesi.gambarDiketuk = src }
+                }
+                return
+            }
             guard let d = m.body as? [String: Any], let jenis = d["jenis"] as? String else { return }
             let id = (d["id"] as? String) ?? "x"
             switch jenis {
@@ -162,6 +209,7 @@ struct WebAkunView: UIViewRepresentable {
                 guard let r = rakitan.removeValue(forKey: id) else { return }
                 try? r.handle.close()
                 lapor("Unduhan selesai: \(r.url.lastPathComponent)", berkas: r.url)
+                NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: "Unduhan selesai: \(r.url.lastPathComponent)", akunId: sesi.akun.id)
             case "gagal":
                 if let r = rakitan.removeValue(forKey: id) { try? r.handle.close(); try? FileManager.default.removeItem(at: r.url) }
                 lapor("Gagal mengunduh: \((d["alasan"] as? String) ?? "alasan tidak diketahui")")
@@ -183,9 +231,23 @@ struct WebAkunView: UIViewRepresentable {
         }
         let sesi: SesiWeb
         init(_ s: SesiWeb) { sesi = s }
-        func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) { sesi.memuat = true }
-        func webView(_ w: WKWebView, didFinish n: WKNavigation!) { sesi.memuat = false; sesi.bisaKembali = w.canGoBack }
-        func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { sesi.memuat = false }
+        func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+            sesi.memuat = true; sesi.progresMuat = 0.08
+        }
+        func webView(_ w: WKWebView, didCommit n: WKNavigation!) { sesi.progresMuat = 0.55 }
+        func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+            sesi.memuat = false; sesi.progresMuat = 1; sesi.bisaKembali = w.canGoBack
+            let u = (w.url?.absoluteString ?? "").lowercased()
+            sesi.sesiHabis = u.contains("login") || u.contains("sign-in") || u.contains("signin")
+        }
+        func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
+            sesi.memuat = false; sesi.progresMuat = 0
+            sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
+        }
+        func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+            sesi.memuat = false; sesi.progresMuat = 0
+            sesi.statusUnduhan = "Gagal memuat halaman: \(e.localizedDescription) — ketuk muat ulang"
+        }
         func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
             if a.targetFrame == nil, let u = a.request.url { w.load(URLRequest(url: u)) }
             return nil
@@ -206,6 +268,7 @@ struct WebAkunView: UIViewRepresentable {
             let nama = namaUnduhan.removeValue(forKey: ObjectIdentifier(d)) ?? "berkas"
             lapor("Unduhan selesai: \(nama)",
                   berkas: Self.folderUnduhan().appendingPathComponent(nama))
+            NotifikasiLokal.bersama.kirim(judul: sesi.akun.nama, isi: "Unduhan selesai: \(nama)", akunId: sesi.akun.id)
         }
         func download(_ d: WKDownload, didFailWithError e: Error, resumeData: Data?) {
             let nama = namaUnduhan.removeValue(forKey: ObjectIdentifier(d)) ?? "berkas"
@@ -219,6 +282,15 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var selesaiMuat: (() -> Void)?
     func kirim(akun: Akun, prompt: String, batasDetik: Double = 150, stabilPerlu: Int = 3, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
+        var tugasLatar: UIBackgroundTaskIdentifier = .invalid
+        tugasLatar = UIApplication.shared.beginBackgroundTask(withName: "talk-\(akun.nama)") {
+            if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
+        }
+        let selesaiAsli = selesai
+        let selesai: (Result<String, Error>) -> Void = { hasil in
+            selesaiAsli(hasil)
+            if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
+        }
         DispatchQueue.main.async {
             let wv = buatWebView(akun: akun)
             wv.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
