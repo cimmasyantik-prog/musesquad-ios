@@ -2,6 +2,23 @@ import SwiftUI
 import WebKit
 import AuthenticationServices
 
+/// Pencatat bukti uji OAuth di simulator (aktif hanya dengan argumen
+/// peluncuran -ujiOAuth). Menulis peristiwa cegatan/login aman ke
+/// Documents/uji-oauth.log supaya bisa ditarik dan diperiksa terukur.
+enum CatatUji {
+    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") }
+    static func tulis(_ teks: String) {
+        guard aktif else { return }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let berkas = dir.appendingPathComponent("uji-oauth.log")
+        let baris = "\(Date()) \(teks)\n"
+        if let h = try? FileHandle(forWritingTo: berkas) {
+            h.seekToEndOfFile(); h.write(Data(baris.utf8)); try? h.close()
+        } else { try? baris.write(to: berkas, atomically: true, encoding: .utf8) }
+        NSLog("[UjiOAuth] %@", teks)
+    }
+}
+
 let skripGambar = """
 (function(){
  if(window.__msGambar)return; window.__msGambar=true;
@@ -492,9 +509,20 @@ struct WebAkunView: UIViewRepresentable {
             // Google akun A tidak bocor ke sesi akun B.
             auth.prefersEphemeralWebBrowserSession = true
             sesiAuth = auth
-            if !auth.start() {
-                sesiAuth = nil
-                sesi.gagalHalaman = "Lembar login aman tidak bisa dibuka di perangkat ini."
+            let mulai = auth.start()
+            CatatUji.tulis("loginAman start=\(mulai) url=\(url.host ?? "?")\(url.path)")
+            if !mulai {
+                // Jangkar presentasi bisa belum siap sesaat sesudah navigasi
+                // dicegat; coba sekali lagi sebelum menyerah jujur.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    guard let self, self.sesiAuth === auth else { return }
+                    let mulai2 = auth.start()
+                    CatatUji.tulis("loginAman start-ulang=\(mulai2)")
+                    if !mulai2 {
+                        self.sesiAuth = nil
+                        self.sesi.gagalHalaman = "Lembar login aman tidak bisa dibuka di perangkat ini."
+                    }
+                }
             }
         }
         /// Pengawas halaman putih: halaman luar yang selesai dimuat tapi
@@ -512,9 +540,13 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         private func periksaIsiHalaman(_ w: WKWebView) {
-            guard let host = w.url?.host?.lowercased(), !host.hasSuffix("muse.ai") else { return }
+            guard let host = w.url?.host?.lowercased() else { return }
+            let jalur = w.url?.path.lowercased() ?? ""
+            let halamanConnect = host.hasSuffix("muse.ai") &&
+                (jalur.contains("connect") || jalur.contains("oauth") || jalur.contains("gmail") || jalur.contains("calendar"))
+            guard !host.hasSuffix("muse.ai") || halamanConnect else { return }
             let urlAwal = w.url
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (halamanConnect ? 8 : 4)) { [weak self] in
                 guard let self, w.url == urlAwal, !self.sesi.memuat else { return }
                 w.evaluateJavaScript("(document.body?document.body.innerText:'').trim().length") { hasil, _ in
                     let panjang = (hasil as? NSNumber)?.intValue ?? -1
@@ -591,6 +623,7 @@ struct WebAkunView: UIViewRepresentable {
             // (Google memutihkannya). Cegat dan buka lembar login aman
             // sistem yang ephemeral untuk akun ini.
             if a.targetFrame?.isMainFrame == true, let url = a.request.url, Self.urlOAuth(url) {
+                CatatUji.tulis("cegat-aksi \(url.host ?? "?")\(url.path)")
                 decisionHandler(.cancel)
                 DispatchQueue.main.async { self.luncurkanLoginAman(url) }
                 return
@@ -611,6 +644,12 @@ struct WebAkunView: UIViewRepresentable {
             decisionHandler(.allow)
         }
         func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if r.isForMainFrame, let url = r.response.url, Self.urlOAuth(url) {
+                CatatUji.tulis("cegat-respons \(url.host ?? "?")\(url.path)")
+                decisionHandler(.cancel)
+                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
+                return
+            }
             let lampiran = (r.response as? HTTPURLResponse)?
                 .value(forHTTPHeaderField: "Content-Disposition")?.lowercased().contains("attachment") ?? false
             if !r.canShowMIMEType || lampiran { decisionHandler(.download) } else { decisionHandler(.allow) }
@@ -640,6 +679,13 @@ struct WebAkunView: UIViewRepresentable {
             awasiHalamanPutih(w)
         }
         func webView(_ w: WKWebView, didCommit n: WKNavigation!) { sesi.progresMuat = 0.55 }
+        func webView(_ w: WKWebView, didReceiveServerRedirectForProvisionalNavigation n: WKNavigation!) {
+            CatatUji.tulis("redirect-server ke \(w.url?.host ?? "?")\(w.url?.path ?? "")")
+            if let url = w.url, Self.urlOAuth(url) {
+                w.stopLoading()
+                DispatchQueue.main.async { self.luncurkanLoginAman(url) }
+            }
+        }
         func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
             sesi.memuat = false; sesi.progresMuat = 1; sesi.bisaKembali = w.canGoBack
             sesi.hostSaatIni = w.url?.host?.lowercased() ?? ""
@@ -648,7 +694,9 @@ struct WebAkunView: UIViewRepresentable {
             // Redirect server bisa lolos dari cegatan navigasi: kalau
             // halaman OAuth telanjur termuat di webview, pindahkan ke
             // lembar login aman dan kembalikan webview ke Muse.
+            CatatUji.tulis("didFinish \(w.url?.host ?? "?")\(w.url?.path ?? "")")
             if let url = w.url, Self.urlOAuth(url) {
+                CatatUji.tulis("cegat-didFinish \(url.host ?? "?")")
                 w.load(permintaanRegion(AppStore.urlMuse))
                 DispatchQueue.main.async { self.luncurkanLoginAman(url) }
                 return
@@ -676,6 +724,7 @@ struct WebAkunView: UIViewRepresentable {
             if a.targetFrame == nil, let u = a.request.url {
                 let skema = u.scheme?.lowercased() ?? ""
                 if Self.urlOAuth(u) {
+                    CatatUji.tulis("cegat-popup \(u.host ?? "?")\(u.path)")
                     DispatchQueue.main.async { self.luncurkanLoginAman(u) }
                 } else if ["http", "https", "about", ""].contains(skema) {
                     w.load(permintaanRegion(u))

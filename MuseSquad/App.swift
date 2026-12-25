@@ -78,7 +78,9 @@ struct MuseSquadApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            if store.terkunci {
+            if CatatUji.aktif {
+                UjiOAuthView()
+            } else if store.terkunci {
                 KunciView().environmentObject(store)
             } else {
                 TabView(selection: $tabDipilih) {
@@ -133,5 +135,47 @@ struct KunciView: View {
                 DispatchQueue.main.async { if ok { store.terkunci = false } }
             }
         } else { pesan = "Biometrik tidak tersedia, pakai PIN" }
+    }
+}
+
+
+/// Layar uji OAuth khusus simulator (argumen -ujiOAuth <mode>):
+/// mereproduksi tiga jalur hubungkan Gmail — navigasi langsung ke
+/// accounts.google.com, redirect server ke Google, dan popup
+/// window.open — memakai sesi webview + cegatan yang sama persis
+/// dengan sesi akun asli, supaya screenshot simulator membuktikan
+/// lembar login aman tampil, bukan layar putih.
+struct UjiOAuthView: View {
+    @StateObject private var sesi = SesiWeb(Akun(nama: "UjiOAuth"))
+    var mode: String {
+        let a = ProcessInfo.processInfo.arguments
+        if let i = a.firstIndex(of: "-ujiOAuth"), i + 1 < a.count { return a[i + 1] }
+        return "langsung"
+    }
+    static let urlGoogle = URL(string: "https://accounts.google.com/o/oauth2/v2/auth?client_id=uji.apps.googleusercontent.com&redirect_uri=https://muse.ai/callback&response_type=code&scope=https://www.googleapis.com/auth/gmail.readonly&state=uji")!
+    var body: some View {
+        ZStack(alignment: .top) {
+            WebAkunView(sesi: sesi).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text("UJI OAUTH mode=\(mode) gagal=\(sesi.gagalHalaman ?? "-")")
+                .font(.caption2).foregroundColor(.yellow)
+                .padding(6).background(Color.black.opacity(0.8))
+        }
+        .onAppear {
+            CatatUji.tulis("uji mulai mode=\(mode)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                guard let wv = sesi.webView else { CatatUji.tulis("webview nil"); return }
+                switch mode {
+                case "redirect":
+                    let tujuan = Self.urlGoogle.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                    wv.load(URLRequest(url: URL(string: "https://httpbin.org/redirect-to?url=\(tujuan)")!))
+                case "popup":
+                    wv.loadHTMLString("<html><body style='background:#111;color:#fff'><h1>Halaman connect contoh</h1><script>setTimeout(function(){window.open('\(Self.urlGoogle.absoluteString)','_blank')},800)</script></body></html>",
+                                      baseURL: URL(string: "https://muse.ai"))
+                default:
+                    wv.load(URLRequest(url: Self.urlGoogle))
+                }
+                CatatUji.tulis("uji navigasi dipicu mode=\(mode)")
+            }
+        }
     }
 }
