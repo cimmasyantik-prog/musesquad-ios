@@ -605,6 +605,7 @@ struct TalkView: View {
     @State private var teks = ""
     @State private var mengirim = false
     @State private var antrean: [(tujuan: [Akun], prompt: String, ids: [UUID])] = []
+    @State private var tanyaHapusRiwayat = false
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -638,6 +639,30 @@ struct TalkView: View {
             .tombolSelesaiKeyboard()
             .navigationTitle("Talk / Grup")
             .navigationBarTitleDisplayMode(.inline)
+            // Bilah judul buram (v1.0.18): penampilan global transparan
+            // membuat teks gelembung yang tergulir menimpa judul
+            // "Talk / Grup" (bukti video Bos). Di Talk bilahnya pekat.
+            .toolbarBackground(Color(red: 0.05, green: 0.05, blue: 0.10), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .destructive) { tanyaHapusRiwayat = true } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(store.pesan.isEmpty)
+                    .accessibilityLabel("Hapus Riwayat Talk")
+                }
+            }
+            .confirmationDialog("Hapus seluruh riwayat Talk?",
+                                isPresented: $tanyaHapusRiwayat, titleVisibility: .visible) {
+                Button("Hapus Riwayat", role: .destructive) {
+                    antrean.removeAll()
+                    store.hapusRiwayatTalk()
+                }
+                Button("Batal", role: .cancel) {}
+            } message: {
+                Text("Semua gelembung Talk dihapus dari aplikasi ini. Percakapan di akun Muse tidak ikut terhapus.")
+            }
         }
     }
     @ViewBuilder func gelembung(_ p: PesanTalk) -> some View {

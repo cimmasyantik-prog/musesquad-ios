@@ -1705,26 +1705,86 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             return
         }
         let promptJSON = (try? JSONSerialization.data(withJSONObject: [prompt])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        // v1.0.18: JANGAN baca textContent halaman — itu menelan isi
+        // <script> (dump TURBOPACK/nonce panjang tercampur ke gelembung,
+        // bukti video Bos) + sidebar/riwayat lama. Baca HANYA gelembung
+        // balasan terakhir sesudah gelembung prompt pengguna: klon elemen,
+        // buang script/style/tombol/nav dari klon, ambil teksnya saja.
+        // Cadangan: jalan node teks terlihat di <main> (tanpa script/
+        // sidebar/composer), ambil sesudah prompt terakhir.
         let kode = """
-        (function(){var p=\(promptJSON)[0];
-        var main=document.querySelector('main')||document.body;
-        // textContent (tanpa layout paksa seperti innerText) + ekor saja:
-        // polling tidak lagi memaksa halaman menghitung ulang tata letak
-        // seluruh percakapan tiap baca.
-        var t=main.textContent||'';
-        if(t.length>120000)t=t.substring(t.length-120000);
-        var i=t.lastIndexOf(p);
-        if(i<0)return '';
-        var s=t.substring(i+p.length);
-        var buang=['Message','Pesan','Chats','Call','Invite','Connected','scheduled task','See all','Yesterday','Today','Search memory'];
-        s=s.split('\\n').filter(function(l){var x=l.trim();if(!x)return false;
-          for(var k=0;k<buang.length;k++){if(x===buang[k]||x.indexOf('scheduled task')>=0)return false;}
-          return true;}).join('\\n').trim();
-        if(/thinking|berpikir/i.test(s)&&s.length<40)return '';
-        return s;})()
+        (function(){var p=\(promptJSON)[0];var NL=String.fromCharCode(10);
+        var akar=document.querySelector('main')||document.body;if(!akar)return '';
+        var BUANG='script,style,noscript,template,svg,button,nav,aside,header,footer,form,textarea,input,select,[contenteditable="true"],[aria-hidden="true"]';
+        function buruk(el){while(el&&el!==akar){var t=el.tagName;
+          if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEMPLATE'||t==='SVG'||t==='NAV'||t==='ASIDE'||t==='HEADER'||t==='FOOTER'||t==='FORM'||t==='BUTTON'||t==='TEXTAREA'||t==='INPUT'||t==='SELECT')return true;
+          if(el.getAttribute&&el.getAttribute('contenteditable')==='true')return true;
+          var c=(typeof el.className==='string'?el.className:'');
+          if(/sidebar|composer/i.test(c))return true;
+          el=el.parentElement;}return false;}
+        function terlihat(el){if(!el.getClientRects||el.getClientRects().length===0)return false;
+          var s=getComputedStyle(el);return s.display!=='none'&&s.visibility!=='hidden';}
+        function teksEl(el){var klon=el.cloneNode(true);
+          var buang=klon.querySelectorAll(BUANG);
+          for(var i=0;i<buang.length;i++){if(buang[i].parentNode)buang[i].parentNode.removeChild(buang[i]);}
+          var keluar=[];
+          (function jalan(n){if(n.nodeType===3){keluar.push(n.nodeValue);return;}
+            if(n.nodeType!==1)return;var t=n.tagName;
+            if(t==='BR'){keluar.push(NL);return;}
+            var blok=/^(P|DIV|LI|UL|OL|PRE|BLOCKQUOTE|H[1-6]|TR|TABLE|SECTION|ARTICLE)$/.test(t);
+            if(blok)keluar.push(NL);
+            for(var k=0;k<n.childNodes.length;k++)jalan(n.childNodes[k]);
+            if(blok)keluar.push(NL);})(klon);
+          return keluar.join('').split(NL).map(function(l){return l.replace(/\\s+/g,' ').trim();})
+            .filter(function(l){return l;}).join(NL).trim();}
+        function saring(s){if(!s)return '';var baris=s.split(NL),hasil=[];
+          var label={'Message':1,'Pesan':1,'Chats':1,'Call':1,'Invite':1,'Connected':1,'See all':1,'Yesterday':1,'Today':1,'Search memory':1,'Copy':1,'Salin':1};
+          for(var i=0;i<baris.length;i++){var x=baris[i].trim();if(!x)continue;var r=x.toLowerCase();
+            if(r.indexOf('turbopack')>=0||r.indexOf('__next_f')>=0||r.indexOf('__next_data__')>=0||r.indexOf('webpackchunk')>=0)break;
+            if(r.indexOf('static/chunks')>=0||r.indexOf('self.__')>=0)continue;
+            if(label[x])continue;
+            if(/^(message muse|kirim pesan|tulis pesan)/i.test(x))break;
+            x=x.replace(/\\bnonce\\s*[=:]\\s*"?[A-Za-z0-9+/=_-]{12,}"?/gi,'')
+               .replace(/\\b[A-Za-z0-9+/=_-]{64,}\\b/g,'').trim();
+            if(!x)continue;
+            if(/^[A-Za-z0-9+/=_-]{40,}$/.test(x))continue;
+            var spasi=(x.match(/ /g)||[]).length;
+            if(x.length>160&&spasi/x.length<0.08&&(x.indexOf(';')>=0||x.indexOf('{')>=0))continue;
+            hasil.push(x);}
+          var jadi=hasil.join(NL).trim();
+          if(/^(thinking|berpikir)/i.test(jadi)&&jadi.length<40)return '';
+          return jadi;}
+        var calon=[].slice.call(akar.querySelectorAll('[data-message-author-role],[data-testid*="message"],[class*="markdown"],[class*="prose"],article,[role="article"]'));
+        var daftar=[];
+        for(var i=0;i<calon.length;i++){var el=calon[i];
+          if(buruk(el)||!terlihat(el))continue;
+          if(el.querySelector('textarea,[contenteditable="true"]'))continue;
+          var t=teksEl(el);
+          if(t&&t.length<60000)daftar.push(t);}
+        var idxPengguna=-1;
+        for(var i=daftar.length-1;i>=0;i--){
+          if(daftar[i]===p||(daftar[i].indexOf(p)>=0&&daftar[i].length<=p.length+120)){idxPengguna=i;break;}}
+        if(idxPengguna>=0){
+          for(var j=daftar.length-1;j>idxPengguna;j--){
+            if(daftar[j].indexOf(p)>=0)continue;
+            var bersih=saring(daftar[j]);
+            if(bersih)return bersih;}}
+        var potongan=[],walker=document.createTreeWalker(akar,NodeFilter.SHOW_TEXT),n;
+        while((n=walker.nextNode())){var induk=n.parentElement;
+          if(!induk||buruk(induk))continue;
+          var v=n.nodeValue;if(v&&v.trim())potongan.push(v.trim());}
+        var gabung=potongan.join(NL);
+        var idx=gabung.lastIndexOf(p);
+        if(idx>=0)return saring(gabung.substring(idx+p.length));
+        var norm=function(s){return s.replace(/\\s+/g,' ');};
+        var g2=norm(gabung),p2=norm(p).trim(),i2=g2.lastIndexOf(p2);
+        if(i2<0)return '';
+        return saring(g2.substring(i2+p2.length).trim());})()
         """
         js(wv, kode) { hasil in
-            let teks = (hasil as? String) ?? ""
+            // Saringan kedua di sisi Swift: sisa kode halaman tidak
+            // pernah sampai ke gelembung/notifikasi walau DOM berubah.
+            let teks = bersihkanTeksBalasanTalk((hasil as? String) ?? "")
             // Progres hanya bila berubah: teks sama tidak memicu
             // render ulang gelembung + tulis riwayat berulang.
             if !teks.isEmpty && teks != terakhir { progres(teks) }

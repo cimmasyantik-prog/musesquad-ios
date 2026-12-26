@@ -27,6 +27,43 @@ struct PesanTalk: Identifiable, Codable {
     var akunId: UUID?
 }
 
+/// Saringan terakhir teks balasan Talk (v1.0.18): buang sisa kode halaman
+/// yang pernah tercampur ke gelembung (TURBOPACK/script/nonce panjang dari
+/// textContent halaman). Ekstraksi utama sudah hanya membaca gelembung
+/// balasan terakhir di WebEngine; ini pengaman kedua + membersihkan
+/// riwayat lama yang sudah tersimpan kotor. Baris prosa biasa tidak disentuh.
+func bersihkanTeksBalasanTalk(_ teks: String) -> String {
+    var hasil: [String] = []
+    for barisMentah in teks.components(separatedBy: "\n") {
+        var baris = barisMentah.trimmingCharacters(in: .whitespaces)
+        if baris.isEmpty { continue }
+        let rendah = baris.lowercased()
+        // Penanda dump script halaman: semua sesudahnya kode, potong di sini.
+        if rendah.contains("turbopack") || rendah.contains("__next_f")
+            || rendah.contains("__next_data__") || rendah.contains("webpackchunk") {
+            break
+        }
+        if rendah.contains("static/chunks") || rendah.contains("self.__") { continue }
+        // Buang token nonce/hash panjang yang menempel di baris prosa.
+        baris = baris.replacingOccurrences(
+            of: #"(?i)\bnonce\s*[=:]\s*"?[A-Za-z0-9+/=_-]{12,}"?"#,
+            with: "", options: .regularExpression)
+        baris = baris.replacingOccurrences(
+            of: #"\b[A-Za-z0-9+/=_-]{64,}\b"#,
+            with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        if baris.isEmpty { continue }
+        // Baris token/hash murni tanpa spasi (nonce, sidik chunk, dsb).
+        if baris.range(of: #"^[A-Za-z0-9+/=_-]{40,}$"#, options: .regularExpression) != nil { continue }
+        // Baris kode minified panjang: nyaris tanpa spasi + penuh ;{}.
+        let spasi = baris.filter { $0 == " " }.count
+        if baris.count > 160 && Double(spasi) / Double(baris.count) < 0.08
+            && (baris.contains(";") || baris.contains("{")) { continue }
+        hasil.append(baris)
+    }
+    return hasil.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 enum Tema: String, CaseIterable, Codable {
     case ungu = "Ungu Elegan"
     case biru = "Biru Malam"
@@ -270,7 +307,17 @@ final class AppStore: ObservableObject {
     func muat() {
         let d = UserDefaults.standard
         if let x = d.data(forKey: "ms.akun"), let v = try? JSONDecoder().decode([Akun].self, from: x) { akunList = v }
-        if let x = d.data(forKey: "ms.pesan"), let v = try? JSONDecoder().decode([PesanTalk].self, from: x) { pesan = v }
+        if let x = d.data(forKey: "ms.pesan"), let v = try? JSONDecoder().decode([PesanTalk].self, from: x) {
+            // Riwayat lama yang tercampur kode halaman dibersihkan saat dimuat.
+            pesan = v.map { p in
+                var q = p
+                if !q.dariSaya && q.status == "selesai" {
+                    let bersih = bersihkanTeksBalasanTalk(q.teks)
+                    if !bersih.isEmpty { q.teks = bersih }
+                }
+                return q
+            }
+        }
         if let t = d.string(forKey: "ms.tema"), let v = Tema(rawValue: t) { tema = v }
         pinAktif = d.bool(forKey: "ms.pinAktif")
     }
@@ -291,6 +338,8 @@ final class AppStore: ObservableObject {
         if let i = akunList.firstIndex(where: { $0.id == a.id }) { akunList[i].tokenInfo = info; simpan() }
     }
     func tambahPesan(_ p: PesanTalk) { pesan.append(p); simpan() }
+    /// Hapus seluruh riwayat Talk (tombol tong sampah + konfirmasi di TalkView).
+    func hapusRiwayatTalk() { pesan.removeAll(); simpan() }
     func perbaruiPesan(id: UUID, teks: String, status: String) {
         guard let i = pesan.firstIndex(where: { $0.id == id }) else { return }
         // Progres sebagian yang sama tidak memicu render ulang; progres
