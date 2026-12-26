@@ -606,7 +606,9 @@ struct TalkView: View {
     @State private var mengirim = false
     @State private var antrean: [(tujuan: [Akun], prompt: String, ids: [UUID])] = []
     @State private var tanyaHapusRiwayat = false
-    private let mesin = MesinTalk()
+    /// Mesin Talk yang sedang jalan, satu per akun (paralel @semua):
+    /// dipegang sampai akunnya selesai, lalu dilepas.
+    @State private var mesinAktif: [MesinTalk] = []
     var body: some View {
         NavigationStack {
             ZStack {
@@ -714,7 +716,7 @@ struct TalkView: View {
         guard !mengirim, !antrean.isEmpty else { return }
         mengirim = true
         let tugas = antrean.removeFirst()
-        kirimBerurutan(tugas.tujuan, prompt: tugas.prompt, ids: tugas.ids, indeks: 0)
+        kirimParalel(tugas.tujuan, prompt: tugas.prompt, ids: tugas.ids)
     }
     func cobaLagi(_ p: PesanTalk) {
         guard let prompt = p.promptAsal,
@@ -725,27 +727,47 @@ struct TalkView: View {
         antrean.append(([akun], prompt, [p.id]))
         prosesAntrean()
     }
-    func kirimBerurutan(_ tujuan: [Akun], prompt: String, ids: [UUID], indeks: Int) {
-        if indeks >= tujuan.count { mengirim = false; prosesAntrean(); return }
-        let akun = tujuan[indeks]
-        let id = ids[indeks]
-        store.perbaruiPesan(id: id, teks: "Mengirim…", status: "mengirim")
-        store.setStatusSesi(akun, "Menjawab di Talk")
-        mesin.kirim(akun: akun, prompt: prompt, progres: { sebagian in
-            DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: sebagian, status: "menjawab") }
-        }) { hasil in
-            DispatchQueue.main.async {
-                switch hasil {
-                case .success(let t):
-                    store.perbaruiPesan(id: id, teks: t, status: "selesai")
-                    store.setStatusSesi(akun, "Terhubung")
-                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
-                case .failure(let e):
-                    store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
-                    store.setStatusSesi(akun, "Gagal")
-                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
+    /// @semua PARALEL (v1.0.20): tiap akun mesin+webview+batas waktu
+    /// sendiri, dimulai berjenjang 0,9 detik supaya muatan halaman
+    /// tidak menghantam UI/memory sekaligus. Dulu berurutan: akun
+    /// lambat/gagal menghabiskan 150 detiknya sendiri lalu akun
+    /// berikut baru mulai — screenshot Bos "3 gagal, 1 mengirim,
+    /// 1 mengantre". Sekarang semua benar-benar dikirim bersamaan,
+    /// status jujur per gelembung, satu akun lambat tidak
+    /// menggagalkan/menahan yang lain.
+    func kirimParalel(_ tujuan: [Akun], prompt: String, ids: [UUID]) {
+        var sisa = tujuan.count
+        if sisa == 0 { mengirim = false; prosesAntrean(); return }
+        for (indeks, akun) in tujuan.enumerated() {
+            let id = ids[indeks]
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.9) {
+                store.perbaruiPesan(id: id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
+                store.setStatusSesi(akun, "Menjawab di Talk")
+                let mesin = MesinTalk()
+                mesinAktif.append(mesin)
+                mesin.kirim(akun: akun, prompt: prompt, progres: { sebagian in
+                    DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: sebagian, status: "menjawab") }
+                }, status: { teksStatus in
+                    // Status fase tampil di gelembung (status "menjawab"
+                    // tidak ditulis ke disk, UI tidak terbebani).
+                    DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: teksStatus, status: "menjawab") }
+                }) { hasil in
+                    DispatchQueue.main.async {
+                        switch hasil {
+                        case .success(let t):
+                            store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                            store.setStatusSesi(akun, "Terhubung")
+                            NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
+                        case .failure(let e):
+                            store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                            store.setStatusSesi(akun, "Gagal")
+                            NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
+                        }
+                        mesinAktif.removeAll { $0 === mesin }
+                        sisa -= 1
+                        if sisa <= 0 { mengirim = false; prosesAntrean() }
+                    }
                 }
-                kirimBerurutan(tujuan, prompt: prompt, ids: ids, indeks: indeks + 1)
             }
         }
     }

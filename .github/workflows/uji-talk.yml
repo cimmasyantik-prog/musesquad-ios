@@ -33,11 +33,26 @@ jobs:
                   if self.path == '/uji-login':
                       isi = "<html><body><h1>Sign in</h1><input type='email'><input type='password'><button>Continue with Google</button></body></html>"
                       data = isi.encode(); self.send_response(200); self.send_header('Content-Type','text/html'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
+                  if self.path == '/uji-editable':
+                      # Editor contenteditable ala muse.ai: tombol kirim
+                      # mati sampai peristiwa input asli masuk, indikator
+                      # Stop tampil selagi menjawab lalu hilang.
+                      isi = ("<html><body><main id=m></main>"
+                             "<div id=comp contenteditable='true' role='textbox' aria-label='Message' style='width:320px;height:44px;border:1px solid #888'></div>"
+                             "<button id=kirim aria-label='Send' disabled>Send</button>"
+                             "<script>var c=document.getElementById('comp'),b=document.getElementById('kirim');"
+                             "c.addEventListener('input',function(){b.disabled=!(c.innerText||'').trim();});"
+                             "b.onclick=function(){var t=c.innerText;document.getElementById('m').textContent+=t;c.innerText='';b.disabled=true;"
+                             "var st=document.createElement('button');st.setAttribute('aria-label','Stop generating');st.textContent='Stop';document.body.appendChild(st);"
+                             "setTimeout(function(){document.getElementById('m').textContent+='\\nBalasan editable selesai.';st.remove();},7000);};</script>"
+                             "</body></html>")
+                      data = isi.encode(); self.send_response(200); self.send_header('Content-Type','text/html'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
                   isi = ("<html><body><main id=m></main>"
-                         "<textarea placeholder='Message'></textarea>"
+                         "<textarea placeholder='Message' style='width:320px;height:44px'></textarea>"
                          "<button aria-label='Send' onclick=\"var ta=document.querySelector('textarea');"
                          "document.getElementById('m').textContent+=ta.value;ta.value='';"
-                         "setTimeout(function(){document.getElementById('m').textContent+='\\nBalasan uji talk selesai.';},9000);\">Send</button>"
+                         "var st=document.createElement('button');st.setAttribute('aria-label','Stop generating');st.textContent='Stop';document.body.appendChild(st);"
+                         "setTimeout(function(){document.getElementById('m').textContent+='\\nBalasan uji talk selesai.';st.remove();},9000);\">Send</button>"
                          "</body></html>")
                   data = isi.encode()
                   self.send_response(200)
@@ -55,7 +70,7 @@ jobs:
           CONTAINER=$(xcrun simctl get_app_container booted com.cimma.musesquad data)
           cp "$CONTAINER/Documents/uji-oauth.log" hasil-uji/uji-talk.log || echo "log tidak ada" > hasil-uji/uji-talk.log
           cat hasil-uji/uji-talk.log
-          for tanda in sentuh-bebas balasan-masuk ui-berdenyut gagal-login-jelas semua-akun-berakhir; do
+          for tanda in sentuh-bebas balasan-masuk ui-berdenyut gagal-login-jelas semua-akun-berakhir contenteditable-masuk paralel-cepat; do
             grep -q "UJI-TALK PASS $tanda" hasil-uji/uji-talk.log || { echo "GAGAL: $tanda"; exit 1; }
           done
           if grep -q "UJI-TALK FAIL" hasil-uji/uji-talk.log; then echo "ADA FAIL"; exit 1; fi

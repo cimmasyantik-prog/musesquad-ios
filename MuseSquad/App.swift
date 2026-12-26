@@ -549,17 +549,18 @@ struct UjiGantiSesiView: View {
 struct UjiTalkView: View {
     @StateObject private var storeUji: AppStore
     private let akunList: [Akun]
-    private let mesin = MesinTalk()
     @State private var status = "menyiapkan"
     init() {
         let store = AppStore(); store.akunList = []; store.terkunci = false
         let a = store.tambah(nama: "UjiTalkA")
         let b = store.tambah(nama: "UjiTalkB")
         let c = store.tambah(nama: "UjiTalkC")
-        akunList = [a, b, c]
+        let d = store.tambah(nama: "UjiTalkD")
+        akunList = [a, b, c, d]
         SesiWeb.urlAwalUji[a.id] = URL(string: "http://127.0.0.1:8766/uji-talk")!
         SesiWeb.urlAwalUji[b.id] = URL(string: "http://127.0.0.1:8766/uji-login")!
         SesiWeb.urlAwalUji[c.id] = URL(string: "http://127.0.0.1:8766/uji-talk")!
+        SesiWeb.urlAwalUji[d.id] = URL(string: "http://127.0.0.1:8766/uji-editable")!
         _storeUji = StateObject(wrappedValue: store)
     }
     var body: some View {
@@ -579,33 +580,40 @@ struct UjiTalkView: View {
             terakhir = kini; denyut += 1
         }
         let mulai = Date()
-        // @semua: 3 akun berurutan, B belum login di tengah — A dan C
-        // tetap harus menjawab, B gagal dengan alasan login jelas.
+        // @semua PARALEL: 4 akun bersamaan (berjenjang 0,9 dtk), B
+        // belum login, D composer contenteditable (editor muse.ai),
+        // A/C textarea balasan tertunda 9 dtk. Semua harus berakhir,
+        // A/C/D menjawab, B gagal login jelas, dan total jauh di
+        // bawah waktu berurutan (4 x ~17 dtk).
         var hasilAkun: [String] = []
-        func kirimKe(_ i: Int) {
-            if i >= akunList.count {
-                timer.invalidate()
-                let lama = Date().timeIntervalSince(mulai)
-                let balasan = hasilAkun.filter { $0.hasPrefix("sukses") }.count
-                let gagalLogin = hasilAkun.contains { $0.contains("Belum login") }
-                CatatUji.tulis("UJI-TALK \(balasan == 2 ? "PASS" : "FAIL") balasan-masuk jumlah=\(balasan) lama=\(String(format: "%.1f", lama))s")
-                CatatUji.tulis("UJI-TALK \(gagalLogin ? "PASS" : "FAIL") gagal-login-jelas")
-                CatatUji.tulis("UJI-TALK \(hasilAkun.count == 3 ? "PASS" : "FAIL") semua-akun-berakhir jumlah=\(hasilAkun.count)")
-                CatatUji.tulis("UJI-TALK \(jedaTerburuk < 0.5 ? "PASS" : "FAIL") ui-berdenyut denyut=\(denyut) jedaTerburukMs=\(Int(jedaTerburuk * 1000))")
-                CatatUji.tulis("UJI-TALK SELESAI")
-                status = "selesai"
-                return
-            }
-            mesin.kirim(akun: akunList[i], prompt: "halo uji talk", progres: { _ in }) { hasil in
-                switch hasil {
-                case .success(let teks): hasilAkun.append("sukses \(teks.prefix(40))")
-                case .failure(let e): hasilAkun.append("gagal \(e.localizedDescription)")
+        var sisa = akunList.count
+        for (i, akun) in akunList.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.9) {
+                MesinTalk().kirim(akun: akun, prompt: "halo uji talk", progres: { _ in }) { hasil in
+                    switch hasil {
+                    case .success(let teks): hasilAkun.append("sukses \(akun.nama) \(teks.prefix(40))")
+                    case .failure(let e): hasilAkun.append("gagal \(akun.nama) \(e.localizedDescription)")
+                    }
+                    CatatUji.tulis("UJI-TALK akun\(i) \(hasilAkun.last ?? "")")
+                    sisa -= 1
+                    if sisa <= 0 {
+                        timer.invalidate()
+                        let lama = Date().timeIntervalSince(mulai)
+                        let balasan = hasilAkun.filter { $0.hasPrefix("sukses") }.count
+                        let gagalLogin = hasilAkun.contains { $0.contains("Belum login") }
+                        let editable = hasilAkun.contains { $0.hasPrefix("sukses UjiTalkD") }
+                        CatatUji.tulis("UJI-TALK \(balasan == 3 ? "PASS" : "FAIL") balasan-masuk jumlah=\(balasan) lama=\(String(format: "%.1f", lama))s")
+                        CatatUji.tulis("UJI-TALK \(gagalLogin ? "PASS" : "FAIL") gagal-login-jelas")
+                        CatatUji.tulis("UJI-TALK \(editable ? "PASS" : "FAIL") contenteditable-masuk")
+                        CatatUji.tulis("UJI-TALK \(hasilAkun.count == 4 ? "PASS" : "FAIL") semua-akun-berakhir jumlah=\(hasilAkun.count)")
+                        CatatUji.tulis("UJI-TALK \(lama < 40 ? "PASS" : "FAIL") paralel-cepat lama=\(String(format: "%.1f", lama))s")
+                        CatatUji.tulis("UJI-TALK \(jedaTerburuk < 0.5 ? "PASS" : "FAIL") ui-berdenyut denyut=\(denyut) jedaTerburukMs=\(Int(jedaTerburuk * 1000))")
+                        CatatUji.tulis("UJI-TALK SELESAI")
+                        status = "selesai"
+                    }
                 }
-                CatatUji.tulis("UJI-TALK akun\(i) \(hasilAkun.last ?? "")")
-                kirimKe(i + 1)
             }
         }
-        kirimKe(0)
         // Selagi menunggu (halaman termuat + balasan tertunda server):
         // titik tengah layar harus mengenai UI aplikasi, bukan webview Talk.
         for tunda in [6.0, 10.0] {

@@ -605,6 +605,13 @@ final class SesiWeb: ObservableObject {
         guard let s = cache[id], !s.statusKoneksi.isEmpty else { return nil }
         return s.statusKoneksi
     }
+    /// Bangunkan webview sesi akun ini bila sudah ada di cache
+    /// (dipanggil MesinTalk sebelum kirim): websocket sesi latar yang
+    /// dibekukan iOS disambung ulang lebih dulu, bukan langsung
+    /// dihitung gagal. Belum pernah dibuka = tidak membuat sesi baru.
+    static func bangunkanCache(_ id: UUID) {
+        cache[id]?.koordinator?.bangunkanSesi(alasan: "talk")
+    }
     private static func pangkasCache(kecuali keepId: UUID) {
         while cache.count > 6 {
             guard let korbanId = urutanPakai.first(where: { id in
@@ -1583,138 +1590,613 @@ struct WebAkunView: UIViewRepresentable {
     }
 }
 
-/// Mesin Talk: web view tersembunyi per akun, kirim prompt, baca balasan.
+/// Alat JS bersama MesinTalk (cermin KODE_CARI_COMPOSER Windows yang
+/// terbukti di muse.ai asli): composer dicari berstrategi + dinilai
+/// (textarea/contenteditable/role=textbox, placeholder ID+EN, bukan
+/// search/email/password), tombol kirim dicari dekat composer dan
+/// menolak tombol lampiran/mikrofon/stop/menu/dsb.
+let kodeAlatTalk = """
+var labelBtn=function(b){return ((b.getAttribute('aria-label')||'')+' '+(b.getAttribute('title')||'')+' '+(b.innerText||b.textContent||'')).trim().replace(/\\s+/g,' ');};
+var terlihatEl=function(el){if(!el||!el.getBoundingClientRect)return false;var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity||'1')>0;};
+var normT=function(x){return String(x||'').replace(/\\s+/g,' ').trim().toLowerCase();};
+var cariComposer=function(){
+  var cands=[].slice.call(document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable=""],[role="textbox"],input[type="text"]'));
+  var dinilai=[];
+  for(var i=0;i<cands.length;i++){var el=cands[i];var r=el.getBoundingClientRect();
+    var ph=((el.getAttribute('placeholder')||'')+' '+(el.getAttribute('data-placeholder')||'')+' '+(el.getAttribute('aria-label')||'')).toLowerCase();
+    if(/search|cari|filter|email|password|kata sandi|otp|kode verifikasi/.test(ph))continue;
+    if(el.type==='search'||el.type==='email'||el.type==='password')continue;
+    if(!terlihatEl(el)||r.width<=80||r.height<=10)continue;
+    var skor=0;
+    if(/message|pesan|chat|tulis|type|ask|tanya|reply|balas/.test(ph))skor+=60;
+    if(el.tagName==='TEXTAREA')skor+=25;
+    if(el.isContentEditable)skor+=15;
+    if(r.width>240)skor+=10;
+    skor+=Math.min(30,Math.max(0,(r.bottom/Math.max(1,window.innerHeight))*30));
+    dinilai.push({el:el,skor:skor,bottom:r.bottom});}
+  dinilai.sort(function(a,b){return (b.skor-a.skor)||(b.bottom-a.bottom);});
+  return dinilai.length?dinilai[0].el:null;};
+var teksComposer=function(comp){if(!comp)return '';return (comp.tagName==='TEXTAREA'||comp.tagName==='INPUT')?(comp.value||''):(comp.innerText||comp.textContent||'');};
+var cariTombolKirim=function(comp){
+  var btns=[].slice.call(document.querySelectorAll('button,[role="button"]')).filter(terlihatEl);
+  var buruk=/attach|lampirkan|mic|microphone|voice|suara|stop|berhenti|new chat|chat baru|new side|menu|settings|pengaturan|close|tutup|emoji|upload|unggah|tambah|add file|try again|coba lagi|retry|search|cari|profile|profil|account|akun|scheduled|jadwal|memory|memori|history|riwayat|invite|undang|call|panggil/i;
+  var dekat=function(b){if(!comp)return 0;var rc=comp.getBoundingClientRect(),rb=b.getBoundingClientRect();
+    return Math.abs((rb.top+rb.bottom)/2-(rc.top+rc.bottom)/2)+Math.max(0,rc.left-rb.right);};
+  var pilih=btns.filter(function(b){return /\\b(send|kirim)\\b/i.test(labelBtn(b))&&!buruk.test(labelBtn(b));});
+  if(pilih.length){pilih.sort(function(x,y){return ((!!x.disabled)-(!!y.disabled))||(dekat(x)-dekat(y));});return pilih[0];}
+  pilih=btns.filter(function(b){return b.type==='submit'&&!buruk.test(labelBtn(b));});
+  if(pilih.length){pilih.sort(function(x,y){return ((!!x.disabled)-(!!y.disabled))||(dekat(x)-dekat(y));});return pilih[0];}
+  var node=comp;
+  for(var lvl=0;node&&lvl<6;lvl++,node=node.parentElement){
+    var dalam=[].slice.call(node.querySelectorAll('button,[role="button"]')).filter(function(b){return terlihatEl(b)&&!buruk.test(labelBtn(b));});
+    if(dalam.length){dalam.sort(function(x,y){var rx=x.getBoundingClientRect(),ry=y.getBoundingClientRect();
+      return ((!!x.disabled)-(!!y.disabled))||(ry.bottom-rx.bottom)||(ry.right-rx.right);});return dalam[0];}}
+  return null;};
+var cariTombolCobaLagi=function(){
+  var btns=[].slice.call(document.querySelectorAll('button,[role="button"],a')).filter(terlihatEl);
+  for(var i=0;i<btns.length;i++){if(/^\\s*(try again|coba lagi|reload|muat ulang|refresh)\\s*$/i.test(labelBtn(btns[i])))return btns[i];}
+  return null;};
+var adaOverlayError=function(){
+  var kuat=/something went wrong|an error occurred|terjadi kesalahan|application error/i;
+  var els=document.querySelectorAll('h1,h2,[role="alert"]');
+  for(var i=0;i<els.length;i++){if(terlihatEl(els[i])&&kuat.test(els[i].innerText||els[i].textContent||''))return true;}
+  var divs=document.querySelectorAll('div');
+  for(var j=0;j<divs.length;j++){var st=getComputedStyle(divs[j]);if(st.position!=='fixed')continue;
+    var r=divs[j].getBoundingClientRect();
+    if(r.width>=window.innerWidth*0.5&&r.height>=window.innerHeight*0.4&&kuat.test(divs[j].innerText||''))return true;}
+  return false;};
+var sedangBekerja=function(){
+  var btns=document.querySelectorAll('button,[role="button"]');
+  for(var i=0;i<btns.length;i++){var al=(btns[i].getAttribute('aria-label')||'').toLowerCase();
+    if(al.indexOf('stop')>=0||al.indexOf('berhenti')>=0)return true;}
+  return false;};
+"""
+
+/// Mesin Talk v1.0.20: satu mesin = satu akun = satu pekerjaan, jadi
+/// @semua bisa jalan PARALEL (tiap akun mesin+webview+batas waktunya
+/// sendiri; satu akun lambat tidak menghabiskan waktu akun lain —
+/// akar screenshot "3 gagal, 1 mengirim, 1 mengantre" v1.0.19 yang
+/// berurutan 150 detik per akun).
+///
+/// Akar gagal palsu lain yang diperbaiki (cermin mesin Windows):
+/// 1) Isi composer cara lama (textContent/nilai + Event('input') polos)
+///    tidak dikenali editor muse.ai: tombol kirim tetap mati, klik
+///    mengenai tombol disabled/GAGAL diabaikan, lalu polling menunggu
+///    balasan atas pesan yang TIDAK PERNAH terkirim sampai batas waktu
+///    habis = "Tidak terbaca dalam batas waktu". Sekarang: fokus +
+///    execCommand insertText (beforeinput/input asli), verifikasi teks
+///    benar-benar masuk composer, tunggu tombol kirim aktif, klik
+///    tombol dekat composer, VERIFIKASI terkirim (indikator bekerja /
+///    gelembung prompt / composer kosong), 3 tahap otomatis dengan
+///    muat ulang + anti-dobel, gagal menyebut penyebab persis.
+/// 2) Webview sesi akun dibangunkan sebelum kirim (cache sesi +
+///    skripBangunkan berkala) dan evaluateJavaScript diberi batas 8
+///    detik: webview latar yang dibekukan iOS tidak lagi menggantung
+///    rantai polling diam-diam sampai watchdog.
+/// 3) Batas baca balasan 5 menit per akun, bertahap diperpanjang
+///    selama indikator bekerja tampil (maks 10 menit); balasan
+///    sebagian yang stabil dikembalikan dengan catatan, bukan gagal.
 final class MesinTalk: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var selesaiMuat: (() -> Void)?
-    func kirim(akun: Akun, prompt: String, batasDetik: Double = 150, stabilPerlu: Int = 3, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
-        PenjagaLatar.bersama.mulai("talk-\(akun.id.uuidString)")
-        var tugasLatar: UIBackgroundTaskIdentifier = .invalid
-        tugasLatar = UIApplication.shared.beginBackgroundTask(withName: "talk-\(akun.nama)") {
-            if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
+    private var tahanDiri: MesinTalk?
+    private var aktif = false
+    private var sudahSelesai = false
+    private var akunJob: Akun?
+    private var promptJob = ""
+    private var batasJob: Double = 300
+    private var stabilPerluJob = 3
+    private var progresJob: (String) -> Void = { _ in }
+    private var statusJob: (String) -> Void = { _ in }
+    private var selesaiJob: ((Result<String, Error>) -> Void)?
+    private var tugasLatar: UIBackgroundTaskIdentifier = .invalid
+    private var pengawas: DispatchWorkItem?
+    private var fase = "menyiapkan"
+    private var upaya: [String] = []
+    private var baselinePrompt = -1
+    private var terakhirBangun = Date.distantPast
+
+    func kirim(akun: Akun, prompt: String, batasDetik: Double = 300, stabilPerlu: Int = 3,
+               progres: @escaping (String) -> Void,
+               status: @escaping (String) -> Void = { _ in },
+               selesai: @escaping (Result<String, Error>) -> Void) {
+        guard !aktif else {
+            selesai(.failure(NSError(domain: "Talk", code: 7, userInfo: [NSLocalizedDescriptionKey: "Mesin Talk akun ini masih sibuk — tunggu pekerjaan sebelumnya selesai, lalu ketuk Coba lagi"])))
+            return
         }
-        let selesaiAsli = selesai
-        var sudahSelesai = false
-        let selesai: (Result<String, Error>) -> Void = { hasil in
-            // Sekali saja + selalu terpanggil: rantai @semua tidak boleh
-            // berhenti diam gara-gara satu akun menggantung.
-            guard !sudahSelesai else { return }; sudahSelesai = true
-            PenjagaLatar.bersama.selesai("talk-\(akun.id.uuidString)")
-            selesaiAsli(hasil)
-            if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
+        aktif = true; sudahSelesai = false; tahanDiri = self
+        akunJob = akun; promptJob = prompt; batasJob = batasDetik
+        stabilPerluJob = stabilPerlu; progresJob = progres; statusJob = status
+        selesaiJob = selesai; fase = "membangunkan sesi"; upaya = []
+        baselinePrompt = -1; terakhirBangun = Date.distantPast
+        PenjagaLatar.bersama.mulai("talk-\(akun.id.uuidString)", maksDetik: 660)
+        tugasLatar = UIApplication.shared.beginBackgroundTask(withName: "talk-\(akun.nama)") { [weak self] in
+            guard let self, self.tugasLatar != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(self.tugasLatar); self.tugasLatar = .invalid
         }
-        DispatchQueue.main.async {
+        // Pengawas batas total 11 menit: apa pun yang menggantung,
+        // akun ini berakhir dengan fase terakhir yang jujur dan akun
+        // lain (mesin terpisah) tidak ikut berhenti.
+        let awas = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.tuntaskan(.failure(NSError(domain: "Talk", code: 5, userInfo: [NSLocalizedDescriptionKey: "Kehabisan waktu total saat \(self.fase) — jaringan/VPN sangat lambat atau halaman menggantung; ketuk Coba lagi"])))
+        }
+        pengawas = awas
+        DispatchQueue.main.asyncAfter(deadline: .now() + 660, execute: awas)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // Bangunkan webview sesi akun ini yang sudah ada di cache
+            // (websocket-nya mungkin dibekukan iOS di latar) sebelum
+            // webview Talk dibuat: sesi latar tidak langsung dihitung
+            // gagal dan koneksinya segar saat Talk memuat halaman.
+            SesiWeb.bangunkanCache(akun.id)
+            self.statusJob("Membangunkan sesi \(akun.nama)…")
             let wv = buatWebView(akun: akun)
-            wv.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
-            wv.alpha = 0.02
-            // AKAR "Talk ngadat, aplikasi tidak mau goyang" (v<=1.0.16):
-            // webview tersembunyi ini ditempel PALING ATAS jendela dan
-            // menerima sentuhan, jadi hampir seluruh layar tertahan dia
-            // sampai balasan selesai. Sekarang: tanpa interaksi sentuh
-            // dan disisipkan paling BELAKANG — UI tetap bisa digerakkan,
-            // digulir, dan ganti sesi/tab selagi menunggu balasan.
-            wv.isUserInteractionEnabled = false
+            if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first {
+                wv.frame = win.bounds
+                // Di belakang + tanpa sentuh: UI tetap bisa digerakkan,
+                // digulir, ganti tab/sesi selagi menunggu balasan.
+                wv.alpha = 0.02
+                wv.isUserInteractionEnabled = false
+                win.insertSubview(wv, at: 0)
+            } else {
+                wv.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+                wv.alpha = 0.02
+                wv.isUserInteractionEnabled = false
+            }
             wv.navigationDelegate = self
             self.webView = wv
-            if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first {
-                win.insertSubview(wv, at: 0)
-            }
             var sudah = false
-            self.selesaiMuat = {
-                if sudah { return }; sudah = true
-                self.jalankan(wv: wv, prompt: prompt, batasDetik: batasDetik, stabilPerlu: stabilPerlu, progres: progres, selesai: selesai)
+            self.selesaiMuat = { [weak self] in
+                guard let self, !sudah, !self.sudahSelesai else { return }
+                sudah = true
+                self.bangunkan(wv, paksa: true)
+                self.tahapKirim(wv: wv, tahap: 1)
             }
             // Talk memakai region VPN aktif saat kirim: skrip region
             // terpasang di buatWebView + Accept-Language permintaan ini.
             wv.load(permintaanRegion(SesiWeb.urlAwalUji[akun.id] ?? AppStore.urlMuse))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.selesaiMuat?() }
-            // Pengawas batas total: apa pun yang menggantung, akun ini
-            // berakhir dengan alasan jujur dan akun berikut tetap dikirim.
-            DispatchQueue.main.asyncAfter(deadline: .now() + batasDetik + 75) {
-                self.bersihkan(wv)
-                selesai(.failure(NSError(domain: "Talk", code: 5, userInfo: [NSLocalizedDescriptionKey: "Kehabisan waktu total — jaringan/VPN sangat lambat atau halaman menggantung; ketuk Coba lagi"])))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.selesaiMuat?() }
+        }
+    }
+
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.selesaiMuat?() }
+    }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        // Gagal muat awal bukan vonis: tahap kirim menunggu composer
+        // lalu muat ulang bertahap dengan alasan jujur bila tetap gagal.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.selesaiMuat?() }
+    }
+
+    private func tuntaskan(_ hasil: Result<String, Error>) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.sudahSelesai else { return }
+            self.sudahSelesai = true; self.aktif = false
+            self.pengawas?.cancel(); self.pengawas = nil
+            if let akun = self.akunJob {
+                PenjagaLatar.bersama.selesai("talk-\(akun.id.uuidString)")
+            }
+            self.webView?.stopLoading()
+            self.webView?.removeFromSuperview()
+            self.webView = nil; self.selesaiMuat = nil
+            let cb = self.selesaiJob; self.selesaiJob = nil
+            cb?(hasil)
+            if self.tugasLatar != .invalid {
+                UIApplication.shared.endBackgroundTask(self.tugasLatar); self.tugasLatar = .invalid
+            }
+            self.tahanDiri = nil
+        }
+    }
+
+    /// evaluateJavaScript dengan batas 8 detik: webview yang dibekukan
+    /// iOS bisa tidak pernah memanggil completion — dulu rantai polling
+    /// mati diam di situ. Lewat batas = hasil nil, pemanggil lanjut
+    /// (probe ulang / tahap berikut), bukan menggantung.
+    private func js(_ wv: WKWebView, _ kode: String, _ cb: @escaping (Any?) -> Void) {
+        var terpanggil = false
+        let sekali: (Any?) -> Void = { hasil in
+            DispatchQueue.main.async {
+                guard !terpanggil else { return }; terpanggil = true; cb(hasil)
             }
         }
+        wv.evaluateJavaScript(kode) { hasil, _ in sekali(hasil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { sekali(nil) }
     }
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.selesaiMuat?() }
+
+    private func bangunkan(_ wv: WKWebView, paksa: Bool = false) {
+        guard paksa || Date().timeIntervalSince(terakhirBangun) > 10 else { return }
+        terakhirBangun = Date()
+        wv.evaluateJavaScript(skripBangunkan)
     }
-    private func js(_ wv: WKWebView, _ kode: String, _ cb: @escaping (Any?) -> Void) {
-        wv.evaluateJavaScript(kode) { hasil, _ in cb(hasil) }
+
+    private var promptJSON: String {
+        (try? JSONSerialization.data(withJSONObject: [promptJob]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
     }
-    private func jalankan(wv: WKWebView, prompt: String, batasDetik: Double, stabilPerlu: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void, percobaanComposer: Int = 0) {
-        let promptJSON = (try? JSONSerialization.data(withJSONObject: [prompt])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+
+    private struct Probe {
+        var valid = false
+        var login = false
+        var composer = false
+        var composerAdaPrompt = false
+        var jumlahPrompt = 0
+        var bekerja = false
+        var errorHalaman = false
+        var tombolSiap = false
+    }
+
+    private func probe(_ wv: WKWebView, _ cb: @escaping (Probe) -> Void) {
         let kode = """
-        (function(){var p=\(promptJSON)[0];
-        var ta=document.querySelector('textarea')||document.querySelector('[contenteditable=\"true\"]');
-        if(!ta){
-          var pw=document.querySelector('input[type="password"]');
-          var teks=(document.body?document.body.textContent:'').slice(0,4000);
-          if(pw||/login|signin|auth/.test(location.pathname)||/sign in|log in|masuk ke akun|continue with/i.test(teks))return 'BELUM_LOGIN';
-          return 'TUNGGU_COMPOSER';
+        (function(){\(kodeAlatTalk)
+        var p=\(promptJSON)[0];
+        var comp=cariComposer();
+        var compTeks=teksComposer(comp);
+        var compAda=!!comp&&normT(compTeks).indexOf(normT(p))>=0&&normT(p).length>0;
+        var akar=document.querySelector('main')||document.body;
+        var teksMain=akar?(akar.innerText||''):'';
+        var hay=normT(teksMain),needle=normT(p),jumlah=0,idx=0;
+        if(needle){while((idx=hay.indexOf(needle,idx))>=0){jumlah++;idx+=needle.length;}}
+        if(compAda&&jumlah>0)jumlah--;
+        var pw=document.querySelector('input[type="password"]');
+        var login=!!pw||/\\/login|\\/sign-in|\\/signin|\\/auth/.test(location.pathname);
+        if(!comp&&!login){
+          var teks=(document.body?document.body.innerText:'').slice(0,4000);
+          if(/sign in|log in|masuk ke akun|continue with/i.test(teks)&&/(email|otp|verification code|kode verifikasi|password|kata sandi)/i.test(teks))login=true;
         }
-        ta.focus();
-        if(ta.tagName==='TEXTAREA'){var s=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;s.call(ta,p);}
-        else{ta.textContent=p;}
-        ta.dispatchEvent(new Event('input',{bubbles:true}));
-        ta.dispatchEvent(new Event('change',{bubbles:true}));
-        return 'TERISI';})()
+        var btn=comp?cariTombolKirim(comp):null;
+        return JSON.stringify({login:login,composer:!!comp,composerAdaPrompt:compAda,
+          jumlahPrompt:jumlah,bekerja:sedangBekerja(),errorHalaman:adaOverlayError(),
+          tombolSiap:!!btn&&!btn.disabled});})()
         """
         js(wv, kode) { hasil in
-            let keadaan = (hasil as? String) ?? ""
-            if keadaan == "BELUM_LOGIN" {
-                self.bersihkan(wv)
-                selesai(.failure(NSError(domain: "Talk", code: 4, userInfo: [NSLocalizedDescriptionKey: "Belum login / sesi kedaluwarsa — buka sesi akun ini, login ulang, lalu ketuk Coba lagi di Talk"])))
+            var pr = Probe()
+            if let s = hasil as? String, let d = s.data(using: .utf8),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                pr.valid = true
+                pr.login = (o["login"] as? Bool) ?? false
+                pr.composer = (o["composer"] as? Bool) ?? false
+                pr.composerAdaPrompt = (o["composerAdaPrompt"] as? Bool) ?? false
+                pr.jumlahPrompt = (o["jumlahPrompt"] as? NSNumber)?.intValue ?? 0
+                pr.bekerja = (o["bekerja"] as? Bool) ?? false
+                pr.errorHalaman = (o["errorHalaman"] as? Bool) ?? false
+                pr.tombolSiap = (o["tombolSiap"] as? Bool) ?? false
+            }
+            cb(pr)
+        }
+    }
+
+    // MARK: - Kirim terverifikasi, 3 tahap otomatis
+
+    private func tahapKirim(wv: WKWebView, tahap: Int) {
+        guard !sudahSelesai else { return }
+        fase = "menunggu halaman akun siap (tahap \(tahap)/3)"
+        statusJob(tahap == 1 ? "Mengirim…" : "Mengirim ulang (tahap \(tahap)/3, halaman dimuat ulang)…")
+        let batasSehat = tahap == 1 ? 60.0 : 45.0
+        tungguSehat(wv: wv, tahap: tahap, mulai: Date(), batas: batasSehat, klikCobaLagiSudah: false)
+    }
+
+    private func tungguSehat(wv: WKWebView, tahap: Int, mulai: Date, batas: Double, klikCobaLagiSudah: Bool) {
+        guard !sudahSelesai else { return }
+        bangunkan(wv)
+        probe(wv) { [weak self] pr in
+            guard let self, !self.sudahSelesai else { return }
+            if pr.valid && pr.login && !pr.composer {
+                self.tuntaskan(.failure(NSError(domain: "Talk", code: 4, userInfo: [NSLocalizedDescriptionKey: "Belum login / sesi kedaluwarsa — buka sesi akun ini, login ulang, lalu ketuk Coba lagi di Talk"])))
                 return
             }
-            guard keadaan == "TERISI" else {
-                // Halaman masih memuat (VPN lambat): tunggu composer
-                // sampai ~45 detik sebelum menyerah dengan alasan jujur.
-                // Dulu sekali cek langsung gagal dan akun diam di @semua.
-                if percobaanComposer < 30 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        self.jalankan(wv: wv, prompt: prompt, batasDetik: batasDetik, stabilPerlu: stabilPerlu, progres: progres, selesai: selesai, percobaanComposer: percobaanComposer + 1)
+            // Anti-dobel: tahap sebelumnya ternyata terkirim (prompt
+            // tampil di riwayat, composer tidak memuatnya lagi) —
+            // jangan kirim ulang, langsung baca balasannya.
+            if tahap > 1, self.baselinePrompt >= 0, pr.valid,
+               pr.jumlahPrompt > self.baselinePrompt, !pr.composerAdaPrompt {
+                self.upaya.append("prompt sudah tampil di riwayat sesudah muat ulang, tidak dikirim dobel")
+                self.tungguBalasan(wv: wv)
+                return
+            }
+            if pr.valid && pr.composer && !pr.errorHalaman {
+                if self.baselinePrompt < 0 { self.baselinePrompt = pr.jumlahPrompt }
+                self.isiComposer(wv: wv, tahap: tahap, metode: 1)
+                return
+            }
+            if pr.valid && pr.errorHalaman && !klikCobaLagiSudah {
+                self.upaya.append("halaman error muse.ai: klik Try again tahap \(tahap)")
+                self.js(wv, "(function(){\(kodeAlatTalk)var b=cariTombolCobaLagi();if(b){b.click();return 'klik';}return '';})()") { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        self?.tungguSehat(wv: wv, tahap: tahap, mulai: mulai, batas: batas, klikCobaLagiSudah: true)
                     }
-                } else {
-                    self.bersihkan(wv)
-                    selesai(.failure(NSError(domain: "Talk", code: 2, userInfo: [NSLocalizedDescriptionKey: "Halaman akun tidak selesai memuat dalam 45 detik (jaringan/VPN lambat) — ketuk Coba lagi atau buka sesi akun"])))
                 }
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                let klik = """
-                (function(){var bs=[...document.querySelectorAll('button')];
-                var b=bs.find(x=>/send|kirim/i.test(x.getAttribute('aria-label')||x.textContent||''));
-                if(b&&!b.disabled){b.click();return 'KLIK';}
-                var ta=document.querySelector('textarea');
-                if(ta){ta.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,bubbles:true}));return 'ENTER';}
-                return 'GAGAL';})()
-                """
-                self.js(wv, klik) { _ in
-                    self.tungguBalasan(wv: wv, prompt: prompt, percobaan: 0, maksPercobaan: max(10, Int(batasDetik / 2.5)), stabilPerlu: stabilPerlu, terakhir: "", stabil: 0, progres: progres, selesai: selesai)
+            if Date().timeIntervalSince(mulai) > batas {
+                let penyebab = (pr.valid && pr.errorHalaman)
+                    ? "halaman muse.ai error (\"Something went wrong\") dan belum pulih — jaringan/VPN mungkin jelek"
+                    : "kolom chat muse.ai tidak tampil dalam \(Int(batas)) detik (halaman belum selesai dimuat atau jaringan/VPN lambat)"
+                self.tahapBerikutnya(wv: wv, tahap: tahap, penyebab: penyebab)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.tungguSehat(wv: wv, tahap: tahap, mulai: mulai, batas: batas, klikCobaLagiSudah: klikCobaLagiSudah)
+            }
+        }
+    }
+
+    private func isiComposer(wv: WKWebView, tahap: Int, metode: Int) {
+        guard !sudahSelesai else { return }
+        fase = "mengisi kolom chat (tahap \(tahap)/3)"
+        // Metode 1 (editor asli): fokus + execCommand selectAll/insertText
+        // memicu beforeinput/input yang didengarkan editor muse.ai.
+        // Metode 2 (cadangan): setter nilai asli / textContent +
+        // InputEvent berdata. Keduanya diverifikasi sesudahnya.
+        let kode: String
+        if metode == 1 {
+            kode = """
+            (function(){\(kodeAlatTalk)var p=\(promptJSON)[0];
+            var comp=cariComposer();if(!comp)return 'tidak-ada';
+            comp.focus();
+            try{document.execCommand('selectAll',false,null);}catch(e){}
+            var ok=false;
+            try{ok=document.execCommand('insertText',false,p);}catch(e){}
+            if(!ok||normT(teksComposer(comp)).indexOf(normT(p))<0){
+              if(comp.tagName==='TEXTAREA'||comp.tagName==='INPUT'){
+                var proto=comp.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto,'value').set.call(comp,p);
+              }else{comp.textContent=p;}
+              try{comp.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:p}));}catch(e){}
+              try{comp.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:p}));}catch(e){}
+            }
+            return normT(teksComposer(comp)).indexOf(normT(p))>=0?'masuk':'belum';})()
+            """
+        } else {
+            kode = """
+            (function(){\(kodeAlatTalk)var p=\(promptJSON)[0];
+            var comp=cariComposer();if(!comp)return 'tidak-ada';
+            comp.focus();
+            if(comp.tagName==='TEXTAREA'||comp.tagName==='INPUT'){
+              var proto=comp.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;
+              Object.getOwnPropertyDescriptor(proto,'value').set.call(comp,p);
+            }else{
+              try{document.execCommand('selectAll',false,null);
+                  document.execCommand('insertText',false,p);}catch(e){comp.textContent=p;}
+            }
+            try{comp.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:p}));}catch(e){}
+            try{comp.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:p}));}catch(e){}
+            comp.dispatchEvent(new Event('change',{bubbles:true}));
+            return normT(teksComposer(comp)).indexOf(normT(p))>=0?'masuk':'belum';})()
+            """
+        }
+        js(wv, kode) { [weak self] hasil in
+            guard let self, !self.sudahSelesai else { return }
+            if (hasil as? String) == "masuk" {
+                self.tungguTombolLaluKlik(wv: wv, tahap: tahap, mulai: Date())
+            } else if metode == 1 {
+                self.upaya.append("sisip teks metode editor belum masuk, coba metode cadangan tahap \(tahap)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.isiComposer(wv: wv, tahap: tahap, metode: 2)
+                }
+            } else {
+                self.tahapBerikutnya(wv: wv, tahap: tahap,
+                    penyebab: "teks tidak masuk ke kolom chat muse.ai")
+            }
+        }
+    }
+
+    private func tungguTombolLaluKlik(wv: WKWebView, tahap: Int, mulai: Date) {
+        guard !sudahSelesai else { return }
+        fase = "menunggu tombol kirim aktif (tahap \(tahap)/3)"
+        probe(wv) { [weak self] pr in
+            guard let self, !self.sudahSelesai else { return }
+            if pr.valid && pr.tombolSiap {
+                self.klikKirim(wv: wv, tahap: tahap)
+                return
+            }
+            if Date().timeIntervalSince(mulai) > 8 {
+                // Tombol tidak kunjung aktif/ketemu: Enter di composer
+                // adalah jalur kirim resmi muse.ai juga.
+                self.upaya.append("tombol kirim tidak aktif dalam 8 detik, pakai Enter tahap \(tahap)")
+                self.tekanEnter(wv: wv) { [weak self] in
+                    self?.verifikasiTerkirim(wv: wv, tahap: tahap, mulai: Date(), cobaEnter: true, cobaKlik: false)
+                }
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.tungguTombolLaluKlik(wv: wv, tahap: tahap, mulai: mulai)
+            }
+        }
+    }
+
+    private func klikKirim(wv: WKWebView, tahap: Int) {
+        fase = "mengklik tombol kirim (tahap \(tahap)/3)"
+        let kode = """
+        (function(){\(kodeAlatTalk)var comp=cariComposer();var b=comp?cariTombolKirim(comp):null;
+        if(b&&!b.disabled){b.click();return 'klik';}return 'tidak-siap';})()
+        """
+        js(wv, kode) { [weak self] hasil in
+            guard let self, !self.sudahSelesai else { return }
+            if (hasil as? String) == "klik" {
+                self.verifikasiTerkirim(wv: wv, tahap: tahap, mulai: Date(), cobaEnter: false, cobaKlik: true)
+            } else {
+                self.tekanEnter(wv: wv) { [weak self] in
+                    self?.verifikasiTerkirim(wv: wv, tahap: tahap, mulai: Date(), cobaEnter: true, cobaKlik: false)
                 }
             }
         }
     }
-    private func tungguBalasan(wv: WKWebView, prompt: String, percobaan: Int, maksPercobaan: Int, stabilPerlu: Int, terakhir: String, stabil: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
-        if percobaan > maksPercobaan {
-            bersihkan(wv)
-            if terakhir.isEmpty {
-                selesai(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Tidak terbaca dalam batas waktu — coba lagi atau buka sesi akun"])))
-            } else { selesai(.success(terakhir)) }
+
+    private func tekanEnter(wv: WKWebView, selesai: @escaping () -> Void) {
+        let kode = """
+        (function(){\(kodeAlatTalk)var comp=cariComposer();if(!comp)return 'tidak-ada';
+        comp.focus();
+        var ev={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};
+        comp.dispatchEvent(new KeyboardEvent('keydown',ev));
+        comp.dispatchEvent(new KeyboardEvent('keypress',ev));
+        comp.dispatchEvent(new KeyboardEvent('keyup',ev));
+        return 'enter';})()
+        """
+        js(wv, kode) { _ in selesai() }
+    }
+
+    private func verifikasiTerkirim(wv: WKWebView, tahap: Int, mulai: Date, cobaEnter: Bool, cobaKlik: Bool) {
+        guard !sudahSelesai else { return }
+        fase = "memverifikasi pesan terkirim (tahap \(tahap)/3)"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, !self.sudahSelesai else { return }
+            self.probe(wv) { [weak self] pr in
+                guard let self, !self.sudahSelesai else { return }
+                let lewat = Date().timeIntervalSince(mulai)
+                if pr.valid {
+                    if pr.errorHalaman {
+                        self.tahapBerikutnya(wv: wv, tahap: tahap,
+                            penyebab: "halaman muse.ai error saat mengirim (jaringan/VPN putus di tengah)")
+                        return
+                    }
+                    let gelembung = !pr.composerAdaPrompt && self.baselinePrompt >= 0
+                        && pr.jumlahPrompt > self.baselinePrompt
+                    if pr.bekerja || gelembung || (!pr.composerAdaPrompt && lewat > 2.5) {
+                        self.statusJob("Terkirim — menunggu balasan…")
+                        self.tungguBalasan(wv: wv)
+                        return
+                    }
+                    if pr.composerAdaPrompt && !cobaEnter && lewat > 5 {
+                        self.upaya.append("teks masih di kolom chat, Enter ulang tahap \(tahap)")
+                        self.tekanEnter(wv: wv) { [weak self] in
+                            self?.verifikasiTerkirim(wv: wv, tahap: tahap, mulai: mulai, cobaEnter: true, cobaKlik: cobaKlik)
+                        }
+                        return
+                    }
+                    if pr.composerAdaPrompt && !cobaKlik && lewat > 10 {
+                        self.upaya.append("teks masih di kolom chat, klik tombol kirim ulang tahap \(tahap)")
+                        let kode = "(function(){\(kodeAlatTalk)var comp=cariComposer();var b=comp?cariTombolKirim(comp):null;if(b&&!b.disabled){b.click();return 'klik';}return '';})()"
+                        self.js(wv, kode) { [weak self] _ in
+                            self?.verifikasiTerkirim(wv: wv, tahap: tahap, mulai: mulai, cobaEnter: cobaEnter, cobaKlik: true)
+                        }
+                        return
+                    }
+                }
+                if lewat > 18 {
+                    self.tahapBerikutnya(wv: wv, tahap: tahap,
+                        penyebab: "tombol kirim/Enter tidak mengirim, teks tetap tertahan di kolom chat")
+                    return
+                }
+                self.verifikasiTerkirim(wv: wv, tahap: tahap, mulai: mulai, cobaEnter: cobaEnter, cobaKlik: cobaKlik)
+            }
+        }
+    }
+
+    private func tahapBerikutnya(wv: WKWebView, tahap: Int, penyebab: String) {
+        guard !sudahSelesai else { return }
+        upaya.append("\(penyebab) (tahap \(tahap))")
+        guard tahap < 3 else {
+            tuntaskan(.failure(NSError(domain: "Talk", code: 6, userInfo: [NSLocalizedDescriptionKey: "Pesan belum terkirim sesudah 3 tahap otomatis. Penyebab terakhir: \(penyebab). Sudah dicoba: \(upaya.joined(separator: "; ")). Periksa jaringan/VPN, lalu ketuk Coba lagi atau buka sesi akun"])))
             return
         }
-        let promptJSON = (try? JSONSerialization.data(withJSONObject: [prompt])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
-        // v1.0.18: JANGAN baca textContent halaman — itu menelan isi
-        // <script> (dump TURBOPACK/nonce panjang tercampur ke gelembung,
-        // bukti video Bos) + sidebar/riwayat lama. Baca HANYA gelembung
-        // balasan terakhir sesudah gelembung prompt pengguna: klon elemen,
-        // buang script/style/tombol/nav dari klon, ambil teksnya saja.
-        // Cadangan: jalan node teks terlihat di <main> (tanpa script/
-        // sidebar/composer), ambil sesudah prompt terakhir.
+        fase = "memuat ulang halaman untuk tahap \(tahap + 1)/3"
+        statusJob("Belum terkirim — memuat ulang halaman, coba tahap \(tahap + 1)/3…")
+        if tahap == 1 {
+            wv.reload()
+        } else {
+            var req = permintaanRegion(SesiWeb.urlAwalUji[akunJob?.id ?? UUID()] ?? AppStore.urlMuse)
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            wv.load(req)
+        }
+        // Tunggu muatan tahap berikut; cadangan waktu bila didFinish
+        // tidak datang (halaman menggantung) supaya tidak diam.
+        var sudah = false
+        selesaiMuat = { [weak self] in
+            guard let self, !sudah, !self.sudahSelesai else { return }
+            sudah = true
+            self.bangunkan(wv, paksa: true)
+            self.tahapKirim(wv: wv, tahap: tahap + 1)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in self?.selesaiMuat?() }
+    }
+
+    // MARK: - Baca balasan (streaming, batas bertahap)
+
+    private func tungguBalasan(wv: WKWebView) {
+        fase = "menunggu balasan"
+        tungguBalasanPoll(wv: wv, mulai: Date(), terakhir: "", stabil: 0,
+                          muatUlangSudah: false, statusTerakhir: Date.distantPast)
+    }
+
+    private func tungguBalasanPoll(wv: WKWebView, mulai: Date, terakhir: String, stabil: Int,
+                                   muatUlangSudah: Bool, statusTerakhir: Date) {
+        guard !sudahSelesai else { return }
+        let lewat = Date().timeIntervalSince(mulai)
+        let batasKeras = batasJob >= 300 ? 600.0 : batasJob + 30
+        if lewat > batasJob && lewat > batasKeras {
+            if terakhir.count >= 20 {
+                tuntaskan(.success(terakhir + "\n\n(catatan: dibaca saat batas waktu \(Int(batasKeras / 60)) menit, mungkin belum selesai)"))
+            } else {
+                tuntaskan(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pesan terkirim, tapi balasan tidak terbaca dalam \(Int(batasKeras / 60)) menit — buka sesi akun untuk melihat jawabannya, atau ketuk Coba lagi"])))
+            }
+            return
+        }
+        bangunkan(wv)
+        bacaBalasan(wv) { [weak self] teksMentah, bekerja, errorHalaman in
+            guard let self, !self.sudahSelesai else { return }
+            let teks = bersihkanTeksBalasanTalk(teksMentah)
+            var statusBaru = statusTerakhir
+            if !teks.isEmpty && teks != terakhir { self.progresJob(teks) }
+            if teks.isEmpty && Date().timeIntervalSince(statusTerakhir) > 15 {
+                statusBaru = Date()
+                let menit = max(1, Int(self.batasJob / 60))
+                self.statusJob(bekerja
+                    ? "Menjawab… sudah \(Int(lewat)) detik, tetap ditunggu (batas \(menit) menit, diperpanjang selama akun bekerja)"
+                    : "Terkirim — menunggu balasan… sudah \(Int(lewat)) detik (batas \(menit) menit)")
+            }
+            let stabilBaru = (!teks.isEmpty && teks == terakhir && !bekerja) ? stabil + 1 : 0
+            if stabilBaru >= self.stabilPerluJob {
+                self.tuntaskan(.success(teks)); return
+            }
+            // Halaman error / membeku sesudah terkirim dan belum ada
+            // teks: muat ulang sekali — percakapan tersimpan di server,
+            // balasan tampil lagi sesudah muat ulang (anti-dobel tidak
+            // mengirim ulang apa pun di fase ini).
+            if !muatUlangSudah && teks.isEmpty && lewat > 20 && (errorHalaman || (!bekerja && lewat > 90)) {
+                self.upaya.append("halaman \(errorHalaman ? "error" : "diam") saat menunggu balasan: muat ulang sekali")
+                self.statusJob("Halaman diam — dimuat ulang sekali, balasan tetap ditunggu…")
+                wv.reload()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    self?.tungguBalasanPoll(wv: wv, mulai: mulai, terakhir: terakhir, stabil: 0,
+                                            muatUlangSudah: true, statusTerakhir: statusBaru)
+                }
+                return
+            }
+            // Batas lunak lewat tapi akun masih bekerja: perpanjang
+            // bertahap sampai batas keras, jangan gagalkan palsu.
+            if lewat > self.batasJob && !bekerja {
+                if terakhir.count >= 20 {
+                    self.tuntaskan(.success(terakhir + "\n\n(catatan: dibaca saat batas waktu \(Int(self.batasJob / 60)) menit, mungkin belum selesai)"))
+                } else if !teks.isEmpty {
+                    self.tuntaskan(.success(teks))
+                } else {
+                    self.tuntaskan(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pesan terkirim, tapi balasan tidak terbaca dalam \(Int(self.batasJob / 60)) menit — buka sesi akun untuk melihat jawabannya, atau ketuk Coba lagi"])))
+                }
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                self?.tungguBalasanPoll(wv: wv, mulai: mulai,
+                                        terakhir: teks.isEmpty ? terakhir : teks,
+                                        stabil: stabilBaru,
+                                        muatUlangSudah: muatUlangSudah,
+                                        statusTerakhir: statusBaru)
+            }
+        }
+    }
+
+    /// Baca HANYA gelembung balasan terakhir sesudah gelembung prompt
+    /// pengguna (v1.0.18): klon elemen, buang script/style/tombol/nav
+    /// dari klon, ambil teksnya saja — tanpa dump script TURBOPACK/
+    /// nonce, sidebar, atau riwayat lama. Cadangan: jalan node teks
+    /// terlihat di <main>, ambil sesudah prompt terakhir. Sekalian
+    /// laporkan indikator bekerja + overlay error untuk batas bertahap.
+    private func bacaBalasan(_ wv: WKWebView, _ cb: @escaping (String, Bool, Bool) -> Void) {
         let kode = """
-        (function(){var p=\(promptJSON)[0];var NL=String.fromCharCode(10);
-        var akar=document.querySelector('main')||document.body;if(!akar)return '';
+        (function(){\(kodeAlatTalk)var p=\(promptJSON)[0];var NL=String.fromCharCode(10);
+        var bekerja=sedangBekerja(),errH=adaOverlayError();
+        function hasil(teks){return JSON.stringify({teks:teks||'',bekerja:bekerja,errorHalaman:errH});}
+        var akar=document.querySelector('main')||document.body;if(!akar)return hasil('');
         var BUANG='script,style,noscript,template,svg,button,nav,aside,header,footer,form,textarea,input,select,[contenteditable="true"],[aria-hidden="true"]';
         function buruk(el){while(el&&el!==akar){var t=el.tagName;
           if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEMPLATE'||t==='SVG'||t==='NAV'||t==='ASIDE'||t==='HEADER'||t==='FOOTER'||t==='FORM'||t==='BUTTON'||t==='TEXTAREA'||t==='INPUT'||t==='SELECT')return true;
@@ -1722,8 +2204,6 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
           var c=(typeof el.className==='string'?el.className:'');
           if(/sidebar|composer/i.test(c))return true;
           el=el.parentElement;}return false;}
-        function terlihat(el){if(!el.getClientRects||el.getClientRects().length===0)return false;
-          var s=getComputedStyle(el);return s.display!=='none'&&s.visibility!=='hidden';}
         function teksEl(el){var klon=el.cloneNode(true);
           var buang=klon.querySelectorAll(BUANG);
           for(var i=0;i<buang.length;i++){if(buang[i].parentNode)buang[i].parentNode.removeChild(buang[i]);}
@@ -1737,7 +2217,7 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             if(blok)keluar.push(NL);})(klon);
           return keluar.join('').split(NL).map(function(l){return l.replace(/\\s+/g,' ').trim();})
             .filter(function(l){return l;}).join(NL).trim();}
-        function saring(s){if(!s)return '';var baris=s.split(NL),hasil=[];
+        function saring(s){if(!s)return '';var baris=s.split(NL),hasilB=[];
           var label={'Message':1,'Pesan':1,'Chats':1,'Call':1,'Invite':1,'Connected':1,'See all':1,'Yesterday':1,'Today':1,'Search memory':1,'Copy':1,'Salin':1};
           for(var i=0;i<baris.length;i++){var x=baris[i].trim();if(!x)continue;var r=x.toLowerCase();
             if(r.indexOf('turbopack')>=0||r.indexOf('__next_f')>=0||r.indexOf('__next_data__')>=0||r.indexOf('webpackchunk')>=0)break;
@@ -1750,14 +2230,14 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             if(/^[A-Za-z0-9+/=_-]{40,}$/.test(x))continue;
             var spasi=(x.match(/ /g)||[]).length;
             if(x.length>160&&spasi/x.length<0.08&&(x.indexOf(';')>=0||x.indexOf('{')>=0))continue;
-            hasil.push(x);}
-          var jadi=hasil.join(NL).trim();
+            hasilB.push(x);}
+          var jadi=hasilB.join(NL).trim();
           if(/^(thinking|berpikir)/i.test(jadi)&&jadi.length<40)return '';
           return jadi;}
-        var calon=[].slice.call(akar.querySelectorAll('[data-message-author-role],[data-testid*="message"],[class*="markdown"],[class*="prose"],article,[role="article"]'));
+        var calon=[].slice.call(akar.querySelectorAll('[data-message-author-role],[data-testid*="message"],[class*="markdown"],[class*="prose"],article,[role="article"]')).slice(-14);
         var daftar=[];
         for(var i=0;i<calon.length;i++){var el=calon[i];
-          if(buruk(el)||!terlihat(el))continue;
+          if(buruk(el)||!terlihatEl(el))continue;
           if(el.querySelector('textarea,[contenteditable="true"]'))continue;
           var t=teksEl(el);
           if(t&&t.length<60000)daftar.push(t);}
@@ -1768,52 +2248,41 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
           for(var j=daftar.length-1;j>idxPengguna;j--){
             if(daftar[j].indexOf(p)>=0)continue;
             var bersih=saring(daftar[j]);
-            if(bersih)return bersih;}}
+            if(bersih)return hasil(bersih);}}
         var potongan=[],walker=document.createTreeWalker(akar,NodeFilter.SHOW_TEXT),n;
         while((n=walker.nextNode())){var induk=n.parentElement;
           if(!induk||buruk(induk))continue;
           var v=n.nodeValue;if(v&&v.trim())potongan.push(v.trim());}
         var gabung=potongan.join(NL);
         var idx=gabung.lastIndexOf(p);
-        if(idx>=0)return saring(gabung.substring(idx+p.length));
+        if(idx>=0)return hasil(saring(gabung.substring(idx+p.length)));
         var norm=function(s){return s.replace(/\\s+/g,' ');};
         var g2=norm(gabung),p2=norm(p).trim(),i2=g2.lastIndexOf(p2);
-        if(i2<0)return '';
-        return saring(g2.substring(i2+p2.length).trim());})()
+        if(i2<0)return hasil('');
+        return hasil(saring(g2.substring(i2+p2.length).trim()));})()
         """
         js(wv, kode) { hasil in
-            // Saringan kedua di sisi Swift: sisa kode halaman tidak
-            // pernah sampai ke gelembung/notifikasi walau DOM berubah.
-            let teks = bersihkanTeksBalasanTalk((hasil as? String) ?? "")
-            // Progres hanya bila berubah: teks sama tidak memicu
-            // render ulang gelembung + tulis riwayat berulang.
-            if !teks.isEmpty && teks != terakhir { progres(teks) }
-            let stabilBaru = (!teks.isEmpty && teks == terakhir) ? stabil + 1 : 0
-            if stabilBaru >= stabilPerlu {
-                self.bersihkan(wv); selesai(.success(teks)); return
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                self.tungguBalasan(wv: wv, prompt: prompt, percobaan: percobaan + 1, maksPercobaan: maksPercobaan, stabilPerlu: stabilPerlu,
-                                   terakhir: teks.isEmpty ? terakhir : teks, stabil: stabilBaru,
-                                   progres: progres, selesai: selesai)
-            }
+            if let s = hasil as? String, let d = s.data(using: .utf8),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                cb((o["teks"] as? String) ?? "",
+                   (o["bekerja"] as? Bool) ?? false,
+                   (o["errorHalaman"] as? Bool) ?? false)
+            } else { cb("", false, false) }
         }
     }
-    private func bersihkan(_ wv: WKWebView) {
-        DispatchQueue.main.async { wv.removeFromSuperview(); if self.webView === wv { self.webView = nil } }
-    }
+
     func cekToken(akun: Akun, selesai: @escaping (String) -> Void) {
         var sudah = false
         let tuntaskan: (String) -> Void = { teks in
             DispatchQueue.main.async { if !sudah { sudah = true; selesai(teks) } }
         }
-        // Batas jujur 90 detik: lewat itu status gagal jelas, bukan muter terus.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
-            tuntaskan("Tidak terbaca dalam 90 detik — coba lagi atau buka sesi akun untuk melihat Usage")
+        // Batas jujur 150 detik: lewat itu status gagal jelas, bukan muter terus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 150) {
+            tuntaskan("Tidak terbaca dalam 150 detik — coba lagi atau buka sesi akun untuk melihat Usage")
         }
         kirim(akun: akun,
               prompt: "Sebutkan Usage saya saat ini format ringkas persis: Mingguan X% terpakai · sisa token Y · reset Z. Tanpa kalimat lain.",
-              batasDetik: 80, stabilPerlu: 2, progres: { _ in }) { hasil in
+              batasDetik: 120, stabilPerlu: 2, progres: { _ in }) { hasil in
             switch hasil {
             case .success(let t):
                 let ringkas = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")

@@ -90,7 +90,6 @@ struct LainnyaView: View {
     @State private var statusNotifikasi = "Memeriksa izin notifikasi…"
     @State private var tampilTutorialSign = false
     @State private var statusSign = PengingatSign.statusTeks
-    private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
             ZStack {
@@ -152,7 +151,7 @@ struct LainnyaView: View {
                                         Button("Cek") {
                                             cekTokenJalan.insert(akun.id)
                                             status = "Mengecek token \(akun.nama)…"
-                                            mesin.cekToken(akun: akun) { info in
+                                            MesinTalk().cekToken(akun: akun) { info in
                                                 DispatchQueue.main.async {
                                                     cekTokenJalan.remove(akun.id)
                                                     store.setToken(akun, info)
@@ -385,29 +384,35 @@ struct LainnyaView: View {
             return id
         }
         store.simpan()
-        kirimKe(store.akunList, prompt: prompt, ids: ids, indeks: 0)
+        kirimKe(store.akunList, prompt: prompt, ids: ids)
         status = "\(label) dikirim, balasan tampil di Talk"
     }
-    func kirimKe(_ tujuan: [Akun], prompt: String, ids: [UUID], indeks: Int) {
-        if indeks >= tujuan.count { return }
-        let akun = tujuan[indeks]; let id = ids[indeks]
-        store.perbaruiPesan(id: id, teks: "Mengirim…", status: "mengirim")
-        store.setStatusSesi(akun, "Menjawab di Talk")
-        mesin.kirim(akun: akun, prompt: prompt, progres: { s in
-            DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
-        }) { hasil in
-            DispatchQueue.main.async {
-                switch hasil {
-                case .success(let t):
-                    store.perbaruiPesan(id: id, teks: t, status: "selesai")
-                    store.setStatusSesi(akun, "Terhubung")
-                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
-                case .failure(let e):
-                    store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
-                    store.setStatusSesi(akun, "Gagal")
-                    NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
+    /// Broadcast/Transfer Skill paralel seperti Talk @semua: tiap
+    /// akun mesin sendiri berjenjang 0,9 detik, batas waktu sendiri.
+    func kirimKe(_ tujuan: [Akun], prompt: String, ids: [UUID]) {
+        for (indeks, akun) in tujuan.enumerated() {
+            let id = ids[indeks]
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.9) {
+                store.perbaruiPesan(id: id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
+                store.setStatusSesi(akun, "Menjawab di Talk")
+                MesinTalk().kirim(akun: akun, prompt: prompt, progres: { sebagian in
+                    DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: sebagian, status: "menjawab") }
+                }, status: { teksStatus in
+                    DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: teksStatus, status: "menjawab") }
+                }) { hasil in
+                    DispatchQueue.main.async {
+                        switch hasil {
+                        case .success(let t):
+                            store.perbaruiPesan(id: id, teks: t, status: "selesai")
+                            store.setStatusSesi(akun, "Terhubung")
+                            NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: t, akunId: akun.id)
+                        case .failure(let e):
+                            store.perbaruiPesan(id: id, teks: "Gagal: \(e.localizedDescription)", status: "gagal")
+                            store.setStatusSesi(akun, "Gagal")
+                            NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
+                        }
+                    }
                 }
-                kirimKe(tujuan, prompt: prompt, ids: ids, indeks: indeks + 1)
             }
         }
     }
@@ -426,7 +431,7 @@ struct LainnyaView: View {
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[Rantai \(indeks + 1)] " + prompt, dariSaya: true))
         store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim", promptAsal: prompt, akunId: akun.id)); store.simpan()
         store.setStatusSesi(akun, "Menjawab di Talk")
-        mesin.kirim(akun: akun, prompt: prompt, progres: { s in
+        MesinTalk().kirim(akun: akun, prompt: prompt, progres: { s in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
         }) { hasil in
             DispatchQueue.main.async {
