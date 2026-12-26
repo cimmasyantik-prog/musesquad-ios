@@ -193,6 +193,11 @@ final class NotifikasiLokal: NSObject, UNUserNotificationCenterDelegate {
     // aplikasi berisi balasan akun atau alasan gagalnya.
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
                                 withCompletionHandler h: @escaping () -> Void) {
+        if r.notification.request.content.userInfo["signUlang"] != nil,
+           r.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            NotificationCenter.default.post(name: PengingatSign.namaBukaTutorial, object: nil)
+            bersihkanBadge(); h(); return
+        }
         let akunIdStr = r.notification.request.content.userInfo["akunId"] as? String
         if r.actionIdentifier == Self.aksiBalas,
            let teks = (r as? UNTextInputNotificationResponse)?.userText

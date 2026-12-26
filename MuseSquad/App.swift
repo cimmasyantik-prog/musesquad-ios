@@ -54,6 +54,7 @@ struct MuseSquadApp: App {
     @StateObject private var store = AppStore()
     @StateObject private var region = RegionOtomatis()
     @State private var tabDipilih = 0
+    @State private var tampilTutorialSign = false
     @Environment(\.scenePhase) private var faseAplikasi
     init() {
         let tampilan = UITabBarAppearance()
@@ -95,12 +96,22 @@ struct MuseSquadApp: App {
                 .environmentObject(store).environmentObject(region)
                 .tint(Color(red: 0.55, green: 0.45, blue: 1.0))
                 .preferredColorScheme(.dark)
-                .onAppear { NotifikasiLokal.bersama.mintaIzin() }
+                .onAppear {
+                    NotifikasiLokal.bersama.mintaIzin()
+                    PengingatSign.catatDanJadwalkan()
+                }
+                .sheet(isPresented: $tampilTutorialSign) { TutorialSignView() }
+                .onReceive(NotificationCenter.default.publisher(for: PengingatSign.namaBukaTutorial)) { _ in
+                    tampilTutorialSign = true
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NotifikasiLokal.namaBukaAkun)) { _ in
                     tabDipilih = 0
                 }
                 .onChange(of: faseAplikasi) { fase in
-                    if fase == .active { NotifikasiLokal.bersama.bersihkanBadge() }
+                    if fase == .active {
+                        NotifikasiLokal.bersama.bersihkanBadge()
+                        PengingatSign.catatDanJadwalkan()
+                    }
                 }
             }
         }

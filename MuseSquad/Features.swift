@@ -88,6 +88,8 @@ struct LainnyaView: View {
     @State private var versiPembaruan = ""
     @State private var cekPembaruanJalan = false
     @State private var statusNotifikasi = "Memeriksa izin notifikasi…"
+    @State private var tampilTutorialSign = false
+    @State private var statusSign = PengingatSign.statusTeks
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -230,6 +232,21 @@ struct LainnyaView: View {
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
                         } }
                         Kartu { VStack(alignment: .leading, spacing: 10) {
+                            Text("Sign Ulang (7 Hari)").font(.headline).foregroundColor(.white)
+                            Text(statusSign).font(.caption).foregroundColor(.white.opacity(0.85))
+                            HStack {
+                                Button("Lihat Tutorial Sign Ulang") { tampilTutorialSign = true }
+                                    .buttonStyle(.borderedProminent)
+                                Button("Sudah Sign Ulang Hari Ini") {
+                                    PengingatSign.tandaiSudahSignUlang()
+                                    statusSign = PengingatSign.statusTeks
+                                    status = "Masa sign dihitung ulang 7 hari dari sekarang"
+                                }.buttonStyle(.bordered)
+                            }
+                            Text("Notifikasi pengingat muncul hari ke-5 dan ke-6 sebelum masa sign habis; ketuk notifikasinya untuk membuka tutorial Sideloadly langkah demi langkah.")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                        } }
+                        Kartu { VStack(alignment: .leading, spacing: 10) {
                             Text("Pembaruan").font(.headline).foregroundColor(.white)
                             Text("Versi terpasang: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                                 .font(.caption).foregroundColor(.white.opacity(0.6))
@@ -260,7 +277,12 @@ struct LainnyaView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .tombolSelesaiKeyboard()
-            .onAppear { perbaruiStatusNotifikasi() }
+            .onAppear {
+                perbaruiStatusNotifikasi()
+                PengingatSign.catatDanJadwalkan()
+                statusSign = PengingatSign.statusTeks
+            }
+            .sheet(isPresented: $tampilTutorialSign) { TutorialSignView() }
             .navigationTitle("Lainnya")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $bagikan) { b in BagikanView(url: b.url) }
