@@ -580,7 +580,7 @@ struct UjiTalkView: View {
             terakhir = kini; denyut += 1
         }
         let mulai = Date()
-        // @semua PARALEL: 4 akun bersamaan (berjenjang 0,9 dtk), B
+        // @semua PARALEL: 4 akun bersamaan (berjenjang 1,0 dtk), B
         // belum login, D composer contenteditable (editor muse.ai),
         // A/C textarea balasan tertunda 9 dtk. Semua harus berakhir,
         // A/C/D menjawab, B gagal login jelas, dan total jauh di
@@ -588,7 +588,7 @@ struct UjiTalkView: View {
         var hasilAkun: [String] = []
         var sisa = akunList.count
         for (i, akun) in akunList.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.9) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.0) {
                 MesinTalk().kirim(akun: akun, prompt: "halo uji talk", progres: { _ in }) { hasil in
                     switch hasil {
                     case .success(let teks): hasilAkun.append("sukses \(akun.nama) \(teks.prefix(40))")

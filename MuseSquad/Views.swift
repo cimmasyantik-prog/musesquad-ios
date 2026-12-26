@@ -720,7 +720,7 @@ struct TalkView: View {
         kirimParalel([akun], prompt: prompt, ids: [p.id])
     }
     /// @semua PARALEL (v1.0.20): tiap akun mesin+webview+batas waktu
-    /// sendiri, dimulai berjenjang 0,4 detik supaya muatan halaman
+    /// sendiri, dimulai berjenjang 1,0 detik supaya muatan halaman
     /// tidak menghantam UI/memory sekaligus. Dulu berurutan: akun
     /// lambat/gagal menghabiskan 150 detiknya sendiri lalu akun
     /// berikut baru mulai — screenshot Bos "3 gagal, 1 mengirim,
@@ -733,7 +733,7 @@ struct TalkView: View {
         batchJalan += 1
         for (indeks, akun) in tujuan.enumerated() {
             let id = ids[indeks]
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.4) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 1.0) {
                 store.perbaruiPesan(id: id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
                 store.setStatusSesi(akun, "Menjawab di Talk")
                 let mesin = MesinTalk()

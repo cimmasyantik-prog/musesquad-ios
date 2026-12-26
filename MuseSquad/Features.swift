@@ -388,11 +388,11 @@ struct LainnyaView: View {
         status = "\(label) dikirim, balasan tampil di Talk"
     }
     /// Broadcast/Transfer Skill paralel seperti Talk @semua: tiap
-    /// akun mesin sendiri berjenjang 0,4 detik, batas waktu sendiri.
+    /// akun mesin sendiri berjenjang 1,0 detik, batas waktu sendiri.
     func kirimKe(_ tujuan: [Akun], prompt: String, ids: [UUID]) {
         for (indeks, akun) in tujuan.enumerated() {
             let id = ids[indeks]
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.4) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 1.0) {
                 store.perbaruiPesan(id: id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
                 store.setStatusSesi(akun, "Menjawab di Talk")
                 MesinTalk().kirim(akun: akun, prompt: prompt, progres: { sebagian in

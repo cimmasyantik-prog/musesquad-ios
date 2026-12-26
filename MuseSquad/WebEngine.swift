@@ -1733,15 +1733,19 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             self.statusJob("Membangunkan sesi \(akun.nama)…")
             let wv = buatWebView(akun: akun)
             if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first {
-                wv.frame = win.bounds
+                // Lebih kecil dari jendela penuh: 6 webview Talk paralel
+                // tidak ikut merender seukuran layar semua (UI ngadat).
+                wv.frame = CGRect(x: 0, y: 0,
+                                  width: min(win.bounds.width, 360),
+                                  height: min(win.bounds.height, 620))
                 // Di belakang + tanpa sentuh: UI tetap bisa digerakkan,
                 // digulir, ganti tab/sesi selagi menunggu balasan.
-                wv.alpha = 0.02
+                wv.alpha = 0.01
                 wv.isUserInteractionEnabled = false
                 win.insertSubview(wv, at: 0)
             } else {
                 wv.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
-                wv.alpha = 0.02
+                wv.alpha = 0.01
                 wv.isUserInteractionEnabled = false
             }
             wv.navigationDelegate = self
