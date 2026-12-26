@@ -516,7 +516,7 @@ struct SesiIsiView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.title).foregroundColor(.yellow)
-                    Text("Halaman luar tidak tampil").font(.headline).foregroundColor(.white)
+                    Text("Halaman belum tampil").font(.headline).foregroundColor(.white)
                     Text(alasan).font(.footnote).foregroundColor(.white.opacity(0.85))
                         .multilineTextAlignment(.center)
                     if !sesi.logNavigasi.isEmpty {
@@ -545,6 +545,11 @@ struct SesiIsiView: View {
                             sesi.webView?.load(permintaanRegion(AppStore.urlMuse))
                         }
                         .buttonStyle(.bordered)
+                        // Tutup kartu tanpa muat ulang: halaman di
+                        // belakang yang sebenarnya sudah menjawab
+                        // langsung terlihat lagi.
+                        Button("Tutup") { sesi.gagalHalaman = nil }
+                            .buttonStyle(.bordered)
                     }
                     .foregroundColor(.white)
                 }

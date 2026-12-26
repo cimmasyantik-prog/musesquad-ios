@@ -612,6 +612,13 @@ final class SesiWeb: ObservableObject {
     static func bangunkanCache(_ id: UUID) {
         cache[id]?.koordinator?.bangunkanSesi(alasan: "talk")
     }
+    /// Webview sesi akun ini bila sudah pernah dibuka (cek silang
+    /// Talk v1.0.22: balasan yang sudah tampil di sesi diambil dari
+    /// sini bila webview Talk sendiri belum membacanya). Tidak
+    /// membuat sesi baru.
+    static func webViewCache(_ id: UUID) -> WKWebView? {
+        cache[id]?.webView
+    }
     private static func pangkasCache(kecuali keepId: UUID) {
         while cache.count > 6 {
             guard let korbanId = urutanPakai.first(where: { id in
@@ -871,34 +878,123 @@ struct WebAkunView: UIViewRepresentable {
                 }
             }
         }
-        /// Pengawas halaman putih: halaman luar yang selesai dimuat tapi
-        /// kosong, atau memuat tanpa selesai, tidak boleh mentok putih
-        /// diam — tampilkan alasan + pilihan.
+        /// Pengawas halaman putih v1.0.22: timeout 25 detik TIDAK lagi
+        /// langsung jadi kartu gagal. Akar screenshot Bos sesi Cerita
+        /// Rupiah/Rumah Loker "Halaman luar tidak tampil muse.ai
+        /// timeout 25 detik" menutupi halaman yang sudah menjawab:
+        /// SPA muse.ai bisa tidak memicu didFinish (streaming/
+        /// navigasi internal) sehingga sesi.memuat nyangkut true,
+        /// lalu kartu timeout menimpa halaman sehat. Sekarang lewat
+        /// 25 detik isi halaman DIPROBE dulu: ada teks/composer/
+        /// indikator bekerja = sehat, kartu tidak tampil dan memuat
+        /// dimatikan. Kartu hanya bila benar-benar kosong; JS tidak
+        /// menjawab (proses web mati) = muat ulang pemulihan, bukan
+        /// kartu menutupi halaman.
         private func awasiHalamanPutih(_ w: WKWebView) {
             tokenPutih += 1
             let token = tokenPutih
             let urlAwal = w.url
             let host = urlAwal?.host?.lowercased() ?? "about"
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
-                guard let self, self.tokenPutih == token, w.url == urlAwal, self.sesi.memuat else { return }
-                self.sesi.memuat = false
-                self.catatNav("putih-timeout \(host)\(urlAwal?.path ?? "")")
-                self.sesi.gagalHalaman = "Halaman \(host) tidak selesai dimuat dalam 25 detik (jaringan/VPN lambat atau halaman menolak webview tertanam)."
+                guard let self, self.tokenPutih == token, self.sesi.memuat else { return }
+                self.probeIsiHalaman(w) { sehat, kosong in
+                    guard self.tokenPutih == token else { return }
+                    if sehat {
+                        self.sesi.memuat = false; self.sesi.progresMuat = 1
+                        self.sesi.gagalHalaman = nil
+                        self.catatNav("timeout-palsu dicegah, halaman sehat \(host)")
+                        return
+                    }
+                    if kosong {
+                        self.sesi.memuat = false
+                        self.catatNav("putih-timeout-kosong \(host)\(urlAwal?.path ?? "")")
+                        self.sesi.gagalHalaman = "Halaman \(host) tidak selesai dimuat dalam 25 detik dan tampil kosong (jaringan/VPN lambat atau halaman menolak webview tertanam)."
+                        return
+                    }
+                    // JS tidak menjawab: proses web mungkin mati.
+                    // Pulihkan dengan muat ulang, jangan vonis gagal.
+                    self.sesi.memuat = false
+                    self.catatNav("timeout-js-diam, muat ulang pemulihan \(host)")
+                    if w === self.sesi.webView { self.pulihkanProsesWeb(w) }
+                }
             }
+        }
+        /// Probe isi halaman: sehat = ada teks berarti / composer /
+        /// indikator bekerja; kosong = innerText nyaris nol;
+        /// keduanya false = JS tidak menjawab dalam batas.
+        private func probeIsiHalaman(_ w: WKWebView, _ cb: @escaping (Bool, Bool) -> Void) {
+            var terpanggil = false
+            let sekali: (Bool, Bool) -> Void = { sehat, kosong in
+                DispatchQueue.main.async {
+                    guard !terpanggil else { return }; terpanggil = true
+                    cb(sehat, kosong)
+                }
+            }
+            let kode = """
+            (function(){var t=(document.body?document.body.innerText:'')||'';
+            var comp=document.querySelector('textarea,[contenteditable="true"],[role="textbox"]');
+            return JSON.stringify({panjang:t.trim().length,composer:!!comp,
+              siap:document.readyState});})()
+            """
+            w.evaluateJavaScript(kode) { hasil, _ in
+                if let s = hasil as? String, let d = s.data(using: .utf8),
+                   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                    let panjang = (o["panjang"] as? NSNumber)?.intValue ?? 0
+                    let composer = (o["composer"] as? Bool) ?? false
+                    sekali(panjang >= 50 || composer, panjang < 5 && !composer)
+                } else { sekali(false, false) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { sekali(false, false) }
         }
         private func periksaIsiHalaman(_ w: WKWebView) {
             let host = w.url?.host?.lowercased() ?? "about"
             let jalur = w.url?.path.lowercased() ?? ""
             let halamanConnect = jalur.contains("connect") || jalur.contains("oauth") || jalur.contains("gmail") || jalur.contains("calendar")
             let urlAwal = w.url
-            DispatchQueue.main.asyncAfter(deadline: .now() + (halamanConnect ? 8 : 4)) { [weak self] in
-                guard let self, w.url == urlAwal, !self.sesi.memuat else { return }
-                w.evaluateJavaScript("(document.body?document.body.innerText:'').trim().length") { hasil, _ in
-                    let panjang = (hasil as? NSNumber)?.intValue ?? -1
-                    if panjang >= 0 && panjang < 5 && w.url == urlAwal {
-                        self.catatNav("putih-kosong \(host)\(jalur)")
-                        self.sesi.gagalHalaman = "Halaman \(host) tampil putih/kosong. Penyedia login seperti Google menolak OAuth di webview tertanam; pakai Login aman supaya dibuka di lembar browser sistem."
+            // Dua kali periksa berjeda: SPA yang render lambat tidak
+            // divonis putih; halaman sehat menyembunyikan kartu lama.
+            for (percobaan, jeda) in [(0, halamanConnect ? 8.0 : 4.0), (1, halamanConnect ? 16.0 : 10.0)] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { [weak self] in
+                    guard let self, w.url == urlAwal, !self.sesi.memuat else { return }
+                    self.probeIsiHalaman(w) { sehat, kosong in
+                        guard w.url == urlAwal else { return }
+                        if sehat {
+                            if self.sesi.gagalHalaman != nil {
+                                self.sesi.gagalHalaman = nil
+                                self.catatNav("kartu gagal disembunyikan, halaman sehat \(host)")
+                            }
+                            return
+                        }
+                        if kosong && percobaan == 1 {
+                            self.catatNav("putih-kosong \(host)\(jalur)")
+                            self.sesi.gagalHalaman = "Halaman \(host) tampil putih/kosong. Penyedia login seperti Google menolak OAuth di webview tertanam; pakai Login aman supaya dibuka di lembar browser sistem."
+                        }
                     }
+                }
+            }
+        }
+        /// Pemulihan proses web yang mati (crash sesi beberapa akun
+        /// laporan Bos): dulu webContentProcessDidTerminate tidak
+        /// ditangani sama sekali, halaman crash/putih mentok.
+        /// Sekarang dimuat ulang otomatis berthrottle, kartu gagal
+        /// dibersihkan, status jujur menyambung ulang.
+        private var terakhirPulihProses = Date.distantPast
+        func pulihkanProsesWeb(_ w: WKWebView) {
+            sesi.gagalHalaman = nil
+            sesi.memuat = true; sesi.progresMuat = 0.08
+            sesi.statusKoneksi = "Menyambung ulang…"
+            if sesi.aktifTampil {
+                sesi.pesanKoneksi = "Sesi \(sesi.akun.nama) dimuat ulang otomatis sesudah halaman berhenti…"
+            }
+            catatNav("proses web mati, muat ulang pemulihan")
+            let jeda = max(0, 3 - Date().timeIntervalSince(terakhirPulihProses))
+            terakhirPulihProses = Date()
+            DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { [weak self] in
+                guard let self, let wv = self.sesi.webView else { return }
+                if wv.url?.scheme?.hasPrefix("http") == true {
+                    wv.reload()
+                } else {
+                    wv.load(permintaanRegion(AppStore.urlMuse))
                 }
             }
         }
@@ -940,6 +1036,11 @@ struct WebAkunView: UIViewRepresentable {
                         berhenti = (obj["berhenti"] as? Bool) ?? false
                     }
                     let berpikir = teks.range(of: "thinking|berpikir", options: [.regularExpression, .caseInsensitive]) != nil && teks.count < 40
+                    if teks.count >= 10 {
+                        // Balasan terbaca di sesi: kartu gagal/timeout
+                        // basi disembunyikan, halaman tidak ditutupi.
+                        self.sesi.gagalHalaman = nil; self.sesi.memuat = false
+                    }
                     if teks.count >= 10, !berhenti, !berpikir {
                         if teks == self.teksPantauTerakhir { self.stabilPantau += 1 }
                         else { self.teksPantauTerakhir = teks; self.stabilPantau = 0 }
@@ -1006,6 +1107,9 @@ struct WebAkunView: UIViewRepresentable {
             if probe.working {
                 sesi.bekerja = true
                 rentetPutus = 0
+                // Halaman terbukti hidup/menjawab: kartu timeout
+                // palsu tidak boleh menutupinya.
+                sesi.gagalHalaman = nil; sesi.memuat = false
                 if sesi.statusKoneksi != "Bekerja" { sesi.statusKoneksi = "Bekerja" }
                 return
             }
@@ -1023,6 +1127,7 @@ struct WebAkunView: UIViewRepresentable {
             case .sehat:
                 rentetPutus = 0
                 sesi.bekerja = false
+                sesi.gagalHalaman = nil; sesi.memuat = false
                 sesi.statusKoneksi = "Terhubung"
                 sesi.pesanKoneksi = ""
                 if regionBasi, probe.amanDimuatUlang, !unggahanBerjalan,
@@ -1080,7 +1185,10 @@ struct WebAkunView: UIViewRepresentable {
             pingLatarBerikutnya()
         }
         private func pingLatarBerikutnya() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            // 25 detik (sesuai komentar di atas; v1.0.21 berjalan
+            // 12 detik x semua sesi cache = beban CPU/memori ikut
+            // memicu crash proses web beberapa sesi).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
                 guard let self else { return }
                 if UIApplication.shared.applicationState == .active,
                    !self.sesi.aktifTampil, let wv = self.sesi.webView,
@@ -1468,8 +1576,24 @@ struct WebAkunView: UIViewRepresentable {
                 CatatUji.tulis("oauth-redirect-di-popup \(url.host ?? "?")")
             }
         }
+        func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+            // Crash proses web sesi (memori, banyak webview paralel):
+            // pulihkan otomatis, jangan tinggalkan halaman crash/
+            // kartu gagal menutupi sesi.
+            if w === sesi.webView {
+                pulihkanProsesWeb(w)
+            } else {
+                catatNav("popup proses web mati, popup ditutup + sesi dimuat ulang")
+                tutupPopup(w)
+                if let wv = sesi.webView { pulihkanProsesWeb(wv) }
+            }
+        }
         func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
             sesi.memuat = false; sesi.progresMuat = 1; sesi.bisaKembali = w.canGoBack
+            // Halaman selesai dimuat = kartu timeout/putih lama basi,
+            // sembunyikan (periksaIsiHalaman memasang lagi hanya bila
+            // dua kali terbukti benar-benar kosong).
+            if w === sesi.webView { sesi.gagalHalaman = nil }
             sesi.hostSaatIni = w.url?.host?.lowercased() ?? ""
             let u = (w.url?.absoluteString ?? "").lowercased()
             sesi.sesiHabis = u.contains("login") || u.contains("sign-in") || u.contains("signin")
@@ -1914,6 +2038,8 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private var baselineJumlahAsisten = -1
     private var adaProgres = false
     private var terakhirBangun = Date.distantPast
+    private var mulaiTungguBalasan = Date.distantPast
+    private var terakhirCekSesi = Date.distantPast
 
     func kirim(akun: Akun, prompt: String, batasDetik: Double = 300, stabilPerlu: Int = 3,
                progres: @escaping (String) -> Void,
@@ -1930,6 +2056,8 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         baselinePrompt = -1; baselineTeks = ""; baselineAsisten = ""
         baselineJumlahAsisten = -1; adaProgres = false
         terakhirBangun = Date.distantPast
+        mulaiTungguBalasan = Date.distantPast
+        terakhirCekSesi = Date.distantPast
         PenjagaLatar.bersama.mulai("talk-\(akun.id.uuidString)", maksDetik: 660)
         tugasLatar = UIApplication.shared.beginBackgroundTask(withName: "talk-\(akun.nama)") { [weak self] in
             guard let self, self.tugasLatar != .invalid else { return }
@@ -1993,6 +2121,20 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         // Gagal muat awal bukan vonis: tahap kirim menunggu composer
         // lalu muat ulang bertahap dengan alasan jujur bila tetap gagal.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.selesaiMuat?() }
+    }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        // Proses web Talk crash (memori @semua paralel): muat ulang
+        // halaman yang sama; polling balasan lanjut membaca jawaban
+        // dari server, tahap kirim lanjut lewat verifikasi/anti-dobel.
+        guard !sudahSelesai else { return }
+        upaya.append("proses web Talk mati, halaman dimuat ulang pemulihan")
+        if !adaProgres { statusJob("Halaman sesi dimuat ulang — balasan tetap ditunggu…") }
+        if w.url?.scheme?.hasPrefix("http") == true {
+            w.reload()
+        } else if let akun = akunJob {
+            w.load(permintaanRegion(SesiWeb.urlAwalUji[akun.id] ?? AppStore.urlMuse))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.selesaiMuat?() }
     }
 
     private func tuntaskan(_ hasil: Result<String, Error>) {
@@ -2076,9 +2218,14 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         }
         var btn=comp?cariTombolKirim(comp):null;
         var baseTeks='',baseAsisten='',baseJumlah=-1;
-        if(\(ambilBaseline ? "true" : "false")&&comp){gulirKeBawah();
-          baseTeks=teksHalamanScoped();
-          var as=asistenTerakhir();baseAsisten=as.teks;baseJumlah=as.jumlah;}
+        if(\(ambilBaseline ? "true" : "false")&&comp){
+          // Baseline v1.0.22 = innerText akar yang sama dengan yang
+          // dibaca bacaBalasan, diambil SEBELUM kirim. Walker scoped
+          // v1.0.21 bisa kosong (burukEl menolak leluhur form/header/
+          // class) sehingga cadangan selisih-baseline mati total.
+          var akarB=document.querySelector('main,[role="main"]')||document.body;
+          baseTeks=akarB?(akarB.innerText||''):'';
+          if(baseTeks.length>30000)baseTeks=baseTeks.substring(baseTeks.length-30000);}
         return JSON.stringify({login:login,composer:!!comp,composerAdaPrompt:compAda,
           jumlahPrompt:jumlah,bekerja:sedangBekerja(),errorHalaman:adaOverlayError(),
           tombolSiap:!!btn&&!btn.disabled,baselineTeks:baseTeks,
@@ -2383,6 +2530,7 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
 
     private func tungguBalasan(wv: WKWebView) {
         fase = "menunggu balasan"
+        if mulaiTungguBalasan == Date.distantPast { mulaiTungguBalasan = Date() }
         tungguBalasanPoll(wv: wv, mulai: Date(), terakhir: "", stabil: 0,
                           jumlahMuatUlang: 0, statusTerakhir: Date.distantPast)
     }
@@ -2403,163 +2551,169 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         bangunkan(wv)
         bacaBalasan(wv) { [weak self] teksMentah, bekerja, errorHalaman in
             guard let self, !self.sudahSelesai else { return }
-            let teks = bersihkanTeksBalasanTalk(teksMentah)
-            var statusBaru = statusTerakhir
-            // Streaming: teks sebagian langsung tampil di gelembung
-            // yang sama begitu muncul, tidak menunggu stabil/batas.
-            if !teks.isEmpty && teks != terakhir {
-                self.adaProgres = true
-                self.progresJob(teks)
-            }
-            if teks.isEmpty && !self.adaProgres
-                && Date().timeIntervalSince(statusTerakhir) > 5 {
-                statusBaru = Date()
-                self.statusJob(bekerja
-                    ? "Menjawab… \(Int(lewat)) detik"
-                    : "Terkirim — menunggu balasan… \(Int(lewat)) detik")
-            }
-            let stabilBaru = (!teks.isEmpty && teks == terakhir) ? stabil + 1 : 0
-            // Selesai: teks stabil + indikator bekerja hilang; atau
-            // teks tidak berubah ~11 detik walau indikator macet.
-            if (!bekerja && stabilBaru >= self.stabilPerluJob) || stabilBaru >= 9 {
-                self.tuntaskan(.success(teks)); return
-            }
-            // Halaman error / membeku sesudah terkirim dan belum ada
-            // teks: muat ulang sekali — percakapan tersimpan di server,
-            // balasan tampil lagi sesudah muat ulang (anti-dobel tidak
-            // mengirim ulang apa pun di fase ini).
-            if teks.isEmpty && ((errorHalaman && lewat > 15 && jumlahMuatUlang < 2)
-                || (!bekerja && lewat > 45 && jumlahMuatUlang < 1)
-                || (lewat > 150 && jumlahMuatUlang < 2)) {
-                self.upaya.append("halaman \(errorHalaman ? "error" : "diam") saat menunggu balasan: muat ulang ke-\(jumlahMuatUlang + 1)")
-                if !self.adaProgres {
-                    self.statusJob("Halaman diam — dimuat ulang, balasan tetap ditunggu…")
-                }
-                wv.reload()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-                    self?.tungguBalasanPoll(wv: wv, mulai: mulai, terakhir: terakhir, stabil: 0,
-                                            jumlahMuatUlang: jumlahMuatUlang + 1,
-                                            statusTerakhir: statusBaru)
+            let teksAwal = bersihkanTeksBalasanTalk(teksMentah)
+            // Cek silang webview SESI akun ini (v1.0.22): laporan Bos
+            // balasan sudah tampil di masing-masing sesi tetapi Talk
+            // nyangkut menunggu. Lewat 12 detik Talk belum membaca
+            // apa pun, baca halaman sesi yang sama (wajib memuat
+            // prompt ini, tanpa menggeser guliran pengguna) dan
+            // ambil balasan terakhirnya. Diulang tiap 8 detik.
+            if teksAwal.isEmpty, lewat > 12,
+               Date().timeIntervalSince(self.terakhirCekSesi) > 8,
+               let akun = self.akunJob,
+               let wvSesi = SesiWeb.webViewCache(akun.id), wvSesi !== wv {
+                self.terakhirCekSesi = Date()
+                self.bacaBalasanDari(wvSesi, gulir: false, wajibPrompt: true) { [weak self] teksSesi, bekerjaSesi, _ in
+                    guard let self, !self.sudahSelesai else { return }
+                    let teks = bersihkanTeksBalasanTalk(teksSesi)
+                    if !teks.isEmpty {
+                        self.upaya.append("balasan diambil dari webview sesi akun (cek silang)")
+                    }
+                    self.lanjutPollBalasan(wv: wv, mulai: mulai, lewat: lewat,
+                        teks: teks, bekerja: bekerjaSesi || bekerja,
+                        errorHalaman: errorHalaman, terakhir: terakhir,
+                        stabil: stabil, jumlahMuatUlang: jumlahMuatUlang,
+                        statusTerakhir: statusTerakhir)
                 }
                 return
             }
-            // Batas lunak lewat tapi akun masih bekerja: perpanjang
-            // bertahap sampai batas keras, jangan gagalkan palsu.
-            if lewat > self.batasJob && !bekerja {
-                if terakhir.count >= 20 {
-                    self.tuntaskan(.success(terakhir + "\n\n(catatan: dibaca saat batas waktu \(Int(self.batasJob / 60)) menit, mungkin belum selesai)"))
-                } else if !teks.isEmpty {
-                    self.tuntaskan(.success(teks))
-                } else {
-                    self.tuntaskan(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pesan terkirim, tapi balasan tidak terbaca dalam \(Int(self.batasJob / 60)) menit — buka sesi akun untuk melihat jawabannya, atau ketuk Coba lagi"])))
-                }
-                return
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                self?.tungguBalasanPoll(wv: wv, mulai: mulai,
-                                        terakhir: teks.isEmpty ? terakhir : teks,
-                                        stabil: stabilBaru,
-                                        jumlahMuatUlang: jumlahMuatUlang,
-                                        statusTerakhir: statusBaru)
-            }
+            self.lanjutPollBalasan(wv: wv, mulai: mulai, lewat: lewat,
+                teks: teksAwal, bekerja: bekerja, errorHalaman: errorHalaman,
+                terakhir: terakhir, stabil: stabil,
+                jumlahMuatUlang: jumlahMuatUlang, statusTerakhir: statusTerakhir)
         }
     }
 
-    /// Baca balasan v1.0.21, empat jalur berurutan (semua hanya
-    /// gelembung/teks scoped bersih, tanpa script/nonce/sidebar):
-    /// 1) Gelembung sesudah gelembung prompt — TANPA syarat terlihat
-    ///    di layar (gelembung virtualisasi/di luar guliran dulu
-    ///    dibuang terlihatEl), drawer tersembunyi dibuang burukEl.
-    /// 2) Gelembung asisten terakhir yang BARU dibanding baseline
-    ///    sebelum kirim (jumlah naik / teks berubah).
-    /// 3) Teks scoped sesudah prompt, semua kandidat kemunculan
-    ///    dinilai (judul chat = prompt tidak lagi menjebak).
-    /// 4) Selisih baris terhadap baseline halaman sebelum kirim
-    ///    (gelembung prompt keluar DOM karena virtualisasi).
-    /// Wadah chat digulir ke bawah dulu supaya gelembung terakhir
-    /// benar-benar dirender SPA.
+    private func lanjutPollBalasan(wv: WKWebView, mulai: Date, lewat: Double,
+                                   teks: String, bekerja: Bool, errorHalaman: Bool,
+                                   terakhir: String, stabil: Int,
+                                   jumlahMuatUlang: Int, statusTerakhir: Date) {
+        var statusBaru = statusTerakhir
+        // Streaming: teks sebagian langsung tampil di gelembung
+        // yang sama begitu muncul, tidak menunggu stabil/batas.
+        if !teks.isEmpty && teks != terakhir {
+            adaProgres = true
+            progresJob(teks)
+        }
+        if teks.isEmpty && !adaProgres
+            && Date().timeIntervalSince(statusTerakhir) > 5 {
+            statusBaru = Date()
+            statusJob(bekerja
+                ? "Menjawab… \(Int(lewat)) detik"
+                : "Terkirim — menunggu balasan… \(Int(lewat)) detik")
+        }
+        let stabilBaru = (!teks.isEmpty && teks == terakhir) ? stabil + 1 : 0
+        // Selesai: teks stabil + indikator bekerja hilang; atau
+        // teks tidak berubah ~11 detik walau indikator macet.
+        if (!bekerja && stabilBaru >= stabilPerluJob) || stabilBaru >= 9 {
+            tuntaskan(.success(teks)); return
+        }
+        // Halaman error / membeku sesudah terkirim dan belum ada
+        // teks: muat ulang — percakapan tersimpan di server, balasan
+        // tampil lagi sesudah muat ulang (tidak mengirim ulang).
+        if teks.isEmpty && ((errorHalaman && lewat > 15 && jumlahMuatUlang < 2)
+            || (!bekerja && lewat > 45 && jumlahMuatUlang < 1)
+            || (lewat > 150 && jumlahMuatUlang < 2)) {
+            upaya.append("halaman \(errorHalaman ? "error" : "diam") saat menunggu balasan: muat ulang ke-\(jumlahMuatUlang + 1)")
+            if !adaProgres {
+                statusJob("Halaman diam — dimuat ulang, balasan tetap ditunggu…")
+            }
+            wv.reload()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                self?.tungguBalasanPoll(wv: wv, mulai: mulai, terakhir: terakhir, stabil: 0,
+                                        jumlahMuatUlang: jumlahMuatUlang + 1,
+                                        statusTerakhir: statusBaru)
+            }
+            return
+        }
+        // Batas lunak lewat tapi akun masih bekerja: perpanjang
+        // bertahap sampai batas keras, jangan gagalkan palsu.
+        if lewat > batasJob && !bekerja {
+            if terakhir.count >= 20 {
+                tuntaskan(.success(terakhir + "\n\n(catatan: dibaca saat batas waktu \(Int(batasJob / 60)) menit, mungkin belum selesai)"))
+            } else if !teks.isEmpty {
+                tuntaskan(.success(teks))
+            } else {
+                tuntaskan(.failure(NSError(domain: "Talk", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pesan terkirim, tapi balasan tidak terbaca dalam \(Int(batasJob / 60)) menit — buka sesi akun untuk melihat jawabannya, atau ketuk Coba lagi"])))
+            }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.tungguBalasanPoll(wv: wv, mulai: mulai,
+                                    terakhir: teks.isEmpty ? terakhir : teks,
+                                    stabil: stabilBaru,
+                                    jumlahMuatUlang: jumlahMuatUlang,
+                                    statusTerakhir: statusBaru)
+        }
+    }
+
+    /// Baca balasan v1.0.22 RINGAN: satu innerText akar chat +
+    /// label tombol berhenti. Ekstraksi di Swift
+    /// (ekstrakBalasanTalk: sesudah prompt semua kandidat dinilai,
+    /// selisih multiset terhadap baseline sebelum kirim, terima
+    /// kandidat sesudah prompt bila lama + tidak bekerja).
+    /// v1.0.21 meng-clone gelembung + walker getComputedStyle tiap
+    /// leluhur + parse kodeAlatTalk ~15 KB tiap 1,2 detik x 5 akun
+    /// paralel: evaluateJavaScript lewat batas / halaman jank,
+    /// hasil kosong selamanya walau sesi sudah menjawab, dan ikut
+    /// memicu crash proses web. Wadah gulir di-cache di halaman,
+    /// dipindai sekali, digulir ke bawah anti-virtualisasi.
     private func bacaBalasan(_ wv: WKWebView, _ cb: @escaping (String, Bool, Bool) -> Void) {
-        let baseAsistenJSON = (try? JSONSerialization.data(withJSONObject: [baselineAsisten]))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        bacaBalasanDari(wv, gulir: true, wajibPrompt: false, cb)
+    }
+
+    private func bacaBalasanDari(_ wv: WKWebView, gulir: Bool, wajibPrompt: Bool,
+                                 _ cb: @escaping (String, Bool, Bool) -> Void) {
         let kode = """
-        (function(){\(kodeAlatTalk)var p=\(promptJSON)[0];
-        gulirKeBawah();
-        var bekerja=sedangBekerja(),errH=adaOverlayError();
-        function hasil(teks,halaman){return JSON.stringify({teks:teks||'',
-          halaman:halaman||'',bekerja:bekerja,errorHalaman:errH});}
+        (function(){
         var akar=document.querySelector('main,[role="main"]')||document.body;
-        if(!akar)return hasil('','');
-        var normP=normT(p);
-        var calon=[].slice.call(akar.querySelectorAll(
-          '[data-message-author-role],[data-testid*="message"],[class*="markdown"],[class*="prose"],article,[role="article"]')).slice(-20);
-        var daftar=[];
-        for(var i=0;i<calon.length;i++){var el=calon[i];
-          if(burukEl(el,akar))continue;
-          if(el.querySelector('textarea,[contenteditable="true"]'))continue;
-          var t=teksElBersih(el);
-          if(t&&t.length<60000&&daftar[daftar.length-1]!==t)daftar.push(t);}
-        var idxPengguna=-1;
-        for(var i=daftar.length-1;i>=0;i--){var nd=normT(daftar[i]);
-          if(nd===normP||(nd.indexOf(normP)>=0&&nd.length<=normP.length+120)){idxPengguna=i;break;}}
-        if(idxPengguna>=0){
-          for(var j=daftar.length-1;j>idxPengguna;j--){
-            if(normT(daftar[j]).indexOf(normP)>=0&&
-               normT(daftar[j]).length<=normP.length+120)continue;
-            var bersih=saringBalasan(daftar[j]);
-            if(bersih&&normT(bersih)!==normP)return hasil(bersih,'');}}
-        var baseAsisten=\(baseAsistenJSON)[0];
-        var baseJumlah=\(baselineJumlahAsisten);
-        var as=asistenTerakhir();
-        if(as.teks&&baseJumlah>=0&&
-           (as.jumlah>baseJumlah||normT(as.teks)!==normT(baseAsisten))&&
-           normT(as.teks)!==normP)return hasil(as.teks,'');
-        var gabung=teksHalamanScoped();
-        var ekstrak=ekstrakSesudahPrompt(gabung,p);
-        if(ekstrak)return hasil(ekstrak,'');
-        return hasil('',gabung.substring(Math.max(0,gabung.length-20000)));})()
+        if(!akar)return JSON.stringify({halaman:'',bekerja:false,errorHalaman:false});
+        if(\(gulir ? "true" : "false")){try{
+          if(!window.__msWadah||!document.contains(window.__msWadah)){
+            var semua=akar.querySelectorAll('div,section');var terbaik=null;
+            for(var i=0;i<semua.length;i++){var e=semua[i];
+              if(e.scrollHeight>e.clientHeight+200&&e.clientHeight>200){
+                if(!terbaik||e.scrollHeight>terbaik.scrollHeight)terbaik=e;}}
+            window.__msWadah=terbaik;}
+          if(window.__msWadah)window.__msWadah.scrollTop=window.__msWadah.scrollHeight;
+        }catch(e){}}
+        var teks=akar.innerText||'';
+        if(teks.length>30000)teks=teks.substring(teks.length-30000);
+        var bekerja=false;
+        var els=document.querySelectorAll('button,[role="button"],[role="status"]');
+        for(var i=els.length-1;i>=Math.max(0,els.length-300);i--){var el=els[i];
+          if(el.getAttribute&&el.getAttribute('aria-hidden')==='true')continue;
+          var label=(((el.getAttribute&&el.getAttribute('aria-label'))||'')+' '+
+            ((el.getAttribute&&el.getAttribute('title'))||'')+' '+
+            ((el.getAttribute&&el.getAttribute('data-testid'))||'')+' '+
+            (el.tagName==='BUTTON'?(el.textContent||'').substring(0,60):'')).toLowerCase();
+          if(label.indexOf('stop generating')>=0||label.indexOf('stop response')>=0||
+             label.indexOf('berhenti membuat')>=0||label.indexOf('berhenti menjawab')>=0||
+             label==='stop'||label==='berhenti'||
+             label.indexOf('thinking')>=0||label.indexOf('berpikir')>=0||
+             label.indexOf('sedang bekerja')>=0||label.indexOf('working on')>=0){bekerja=true;break;}}
+        var errH=teks.length<4000&&/something went wrong|an error occurred|terjadi kesalahan|application error/i.test(teks);
+        return JSON.stringify({halaman:teks,bekerja:bekerja,errorHalaman:errH});})()
         """
         js(wv, kode) { [weak self] hasil in
             guard let self else { cb("", false, false); return }
             if let s = hasil as? String, let d = s.data(using: .utf8),
                let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                var teks = (o["teks"] as? String) ?? ""
-                if teks.isEmpty, let halaman = o["halaman"] as? String, !halaman.isEmpty {
-                    teks = self.balasanDariBaseline(halaman)
-                }
-                cb(teks,
-                   (o["bekerja"] as? Bool) ?? false,
-                   (o["errorHalaman"] as? Bool) ?? false)
+                let halaman = (o["halaman"] as? String) ?? ""
+                let bekerja = (o["bekerja"] as? Bool) ?? false
+                // Lama menunggu + indikator bekerja hilang = jawaban
+                // sudah selesai di sesi; terima kandidat sesudah
+                // prompt walau barisnya sama dengan baseline.
+                let lama = self.mulaiTungguBalasan != Date.distantPast
+                    && Date().timeIntervalSince(self.mulaiTungguBalasan) > 20
+                let teks = ekstrakBalasanTalk(
+                    halaman: halaman, baseline: self.baselineTeks,
+                    prompt: self.promptJob,
+                    terimaTanpaExcess: lama && !bekerja,
+                    wajibPrompt: wajibPrompt)
+                cb(teks, bekerja, (o["errorHalaman"] as? Bool) ?? false)
             } else { cb("", false, false) }
         }
-    }
-
-    /// Cadangan selisih-baseline (cermin extractReplyFallback
-    /// Android): baris teks scoped sekarang yang tidak ada di
-    /// baseline sebelum kirim, tanpa prompt/label UI/penanda
-    /// sidebar kuat. Baseline kosong = tidak ada cadangan, riwayat
-    /// lama tidak pernah diangkat jadi balasan tanpa pembanding.
-    private func balasanDariBaseline(_ teksHalaman: String) -> String {
-        guard !baselineTeks.isEmpty else { return "" }
-        let barisBaseline = Set(baselineTeks.components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty })
-        let labelUI: Set<String> = ["Message", "Pesan", "Chats", "Call", "Invite",
-            "Connected", "Terhubung", "See all", "Yesterday", "Today", "Tomorrow",
-            "Kemarin", "Hari ini", "Besok", "Search memory", "Cari memori",
-            "Copy", "Salin", "Retry", "Coba lagi", "New chat", "Chat baru",
-            "Feed", "Goals", "Muse", "Muse"]
-        let promptBersih = promptJob.trimmingCharacters(in: .whitespacesAndNewlines)
-        var hasil: [String] = []
-        for baris in teksHalaman.components(separatedBy: "\n") {
-            let t = baris.trimmingCharacters(in: .whitespaces)
-            if t.isEmpty || barisBaseline.contains(t) { continue }
-            if t == promptBersih || labelUI.contains(t) { continue }
-            hasil.append(t)
-        }
-        let gabung = bersihkanTeksBalasanTalk(hasil.joined(separator: "\n"))
-        // Sisa yang hanya judul prompt/placeholder bukan balasan.
-        if gabung == promptBersih { return "" }
-        return gabung
     }
 
     func cekToken(akun: Akun, selesai: @escaping (String) -> Void) {

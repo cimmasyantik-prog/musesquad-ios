@@ -70,6 +70,134 @@ func bersihkanTeksBalasanTalk(_ teks: String) -> String {
     return hasil.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// Ekstraksi balasan Talk v1.0.22 dari innerText halaman (bukan walker
+/// DOM berat v1.0.21 yang meng-clone gelembung + getComputedStyle tiap
+/// leluhur tiap 1,2 detik x 5 akun paralel — evaluateJavaScript lewat
+/// batas 6 detik / halaman jank, hasil nil, status nyangkut
+/// "Terkirim — menunggu balasan… 60 detik" padahal sesi sudah menjawab).
+/// innerText tidak memuat script/style/TURBOPACK. Tiga jalur:
+/// 1) Baris sesudah kemunculan prompt (semua kemunculan dinilai dari
+///    terakhir; judul chat = prompt sesudah balasan ditolak karena
+///    tidak ada baris BARU sesudahnya, kandidat gelembung asli dipakai).
+/// 2) Selisih baris terhadap baseline sebelum kirim (multiset: baris
+///    jawaban yang sama dengan jawaban lama tetap terhitung baru bila
+///    kemunculannya bertambah) — gelembung prompt tervirtualisasi
+///    keluar halaman pun balasan tetap terbaca.
+/// 3) terimaTanpaExcess (sudah lama + indikator bekerja hilang):
+///    kandidat sesudah prompt terakhir diterima apa adanya sesudah
+///    saringan sidebar/label — balasan yang sudah tampil di sesi
+///    tidak ditunggu sampai batas waktu hanya karena barisnya sama
+///    dengan baseline / kemunculan lama tervirtualisasi keluar.
+/// wajibPrompt dipakai cek silang webview sesi: chat lain yang tidak
+/// memuat prompt ini tidak boleh diangkat jadi balasan.
+func ekstrakBalasanTalk(halaman: String, baseline: String, prompt: String,
+                        terimaTanpaExcess: Bool = false,
+                        wajibPrompt: Bool = false) -> String {
+    let promptBersih = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !promptBersih.isEmpty else { return "" }
+    let baris = halaman.components(separatedBy: "\n")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+    guard !baris.isEmpty else { return "" }
+    var hitungBaseline: [String: Int] = [:]
+    for b in baseline.components(separatedBy: "\n") {
+        let t = b.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { hitungBaseline[t, default: 0] += 1 }
+    }
+    let adaBaseline = !hitungBaseline.isEmpty
+    var terlihat: [String: Int] = [:]
+    var excess: [Bool] = []
+    for b in baris {
+        terlihat[b, default: 0] += 1
+        excess.append(!adaBaseline || terlihat[b]! > (hitungBaseline[b] ?? 0))
+    }
+    let labelUI: Set<String> = ["Message", "Pesan", "Chats", "Call", "Invite",
+        "Connected", "Terhubung", "See all", "Yesterday", "Today", "Tomorrow",
+        "Kemarin", "Hari ini", "Besok", "Search memory", "Cari memori",
+        "Search chats", "Cari chat", "Copy", "Salin", "Retry", "Coba lagi",
+        "New chat", "Chat baru", "New side chat", "Side chat baru",
+        "Feed", "Goals", "Muse", "Muse", "Scheduled", "Terjadwal",
+        "Pinned", "Disematkan", "Recent", "Terbaru", "History", "Riwayat"]
+    func kekuatanSidebar(_ b: String) -> Int {
+        let t = b.lowercased()
+        if t == "connected" || t == "terhubung" || t == "search memory"
+            || t == "cari memori" || t == "search chats" || t == "cari chat"
+            || t.contains("agentic feature tour") || t == "feature tour"
+            || t.range(of: #"^\d+ scheduled tasks?$"#, options: .regularExpression) != nil
+            || t.range(of: #"^\d+ tugas terjadwal$"#, options: .regularExpression) != nil {
+            return 2
+        }
+        if labelUI.contains(b) { return 1 }
+        return 0
+    }
+    func barisLayak(_ b: String) -> Bool {
+        if labelUI.contains(b) || b == promptBersih { return false }
+        let t = b.lowercased()
+        if t.range(of: #"^(thinking|berpikir|working on it|sedang bekerja|menjawab)[.…\s]*$"#,
+                   options: .regularExpression) != nil { return false }
+        if t.hasPrefix("message muse") || t.hasPrefix("kirim pesan")
+            || t.hasPrefix("tulis pesan") { return false }
+        return true
+    }
+    // Potong ekor sidebar: klaster penanda kuat/lemah dalam 9 baris.
+    func potongSidebar(_ idx: [Int]) -> [Int] {
+        for (pos, i) in idx.enumerated() where kekuatanSidebar(baris[i]) > 0 {
+            var kuat = 0, lemah = 0, lihat = 0
+            for j in idx[pos...] where lihat < 9 {
+                lihat += 1
+                let k = kekuatanSidebar(baris[j])
+                if k == 2 { kuat += 1 } else if k == 1 { lemah += 1 }
+            }
+            if kuat >= 2 || (kuat >= 1 && lemah >= 2) || lemah >= 4 {
+                return Array(idx[..<pos])
+            }
+        }
+        return idx
+    }
+    func saring(_ idx: [Int], hanyaExcess: Bool) -> String {
+        let terpotong = potongSidebar(idx)
+        let hasil = terpotong
+            .filter { barisLayak(baris[$0]) && (!hanyaExcess || excess[$0]) }
+            .map { baris[$0] }
+        return bersihkanTeksBalasanTalk(hasil.joined(separator: "\n"))
+    }
+    // Kemunculan prompt dalam teks gabungan (prompt panjang yang
+    // terbungkus beberapa baris innerText tetap ketemu), dipetakan
+    // ke baris tempat kemunculan itu berakhir.
+    let gabung = baris.joined(separator: " ").lowercased()
+    let promptNorm = promptBersih.lowercased()
+        .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    var awalBaris: [Int] = []
+    var posisi = 0
+    for b in baris { awalBaris.append(posisi); posisi += b.count + 1 }
+    var akhirPrompt: [Int] = []
+    if !promptNorm.isEmpty {
+        var dari = gabung.startIndex
+        while let r = gabung.range(of: promptNorm, range: dari..<gabung.endIndex) {
+            let akhir = gabung.distance(from: gabung.startIndex, to: r.upperBound)
+            var barisAkhir = baris.count - 1
+            for i in baris.indices where awalBaris[i] < akhir { barisAkhir = i }
+            if !akhirPrompt.contains(barisAkhir) { akhirPrompt.append(barisAkhir) }
+            dari = gabung.index(after: r.lowerBound)
+        }
+    }
+    for i in akhirPrompt.reversed() where i + 1 < baris.count {
+        let kandidat = Array((i + 1)..<baris.count)
+        let baru = saring(kandidat, hanyaExcess: true)
+        if !baru.isEmpty { return baru }
+    }
+    if terimaTanpaExcess {
+        for i in akhirPrompt.reversed() where i + 1 < baris.count {
+            let kandidat = saring(Array((i + 1)..<baris.count), hanyaExcess: false)
+            if !kandidat.isEmpty { return kandidat }
+        }
+    }
+    if !wajibPrompt && adaBaseline {
+        return saring(Array(baris.indices), hanyaExcess: true)
+    }
+    return ""
+}
+
 enum Tema: String, CaseIterable, Codable {
     case ungu = "Ungu Elegan"
     case biru = "Biru Malam"
