@@ -604,6 +604,7 @@ struct TalkView: View {
     @EnvironmentObject var store: AppStore
     @State private var teks = ""
     @State private var mengirim = false
+    @State private var antrean: [(tujuan: [Akun], prompt: String)] = []
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -630,7 +631,7 @@ struct TalkView: View {
                             Image(systemName: mengirim ? "hourglass" : "paperplane.fill")
                                 .foregroundColor(.white).frame(width: 46, height: 46)
                                 .background(store.tema.gradien).clipShape(Circle())
-                        }.disabled(mengirim || teks.isEmpty)
+                        }.disabled(teks.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }.padding(.horizontal).padding(.bottom, 8)
                 }
             }
@@ -661,12 +662,22 @@ struct TalkView: View {
         tutupKeyboard()
         let prompt = teks; let tujuan = target()
         guard !tujuan.isEmpty else { return }
-        teks = ""; mengirim = true
+        teks = ""
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: prompt, dariSaya: true))
-        kirimBerurutan(tujuan, prompt: prompt, indeks: 0)
+        // Antre, bukan kunci: selagi balasan ditunggu pengguna tetap bisa
+        // menulis + mengirim pesan berikut, menggulir, ganti tab/sesi.
+        // Mesin tetap satu webview bergantian supaya ringan.
+        antrean.append((tujuan, prompt))
+        prosesAntrean()
+    }
+    func prosesAntrean() {
+        guard !mengirim, !antrean.isEmpty else { return }
+        mengirim = true
+        let tugas = antrean.removeFirst()
+        kirimBerurutan(tugas.tujuan, prompt: tugas.prompt, indeks: 0)
     }
     func kirimBerurutan(_ tujuan: [Akun], prompt: String, indeks: Int) {
-        if indeks >= tujuan.count { mengirim = false; return }
+        if indeks >= tujuan.count { mengirim = false; prosesAntrean(); return }
         let akun = tujuan[indeks]
         let id = UUID()
         store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim"))

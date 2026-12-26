@@ -242,18 +242,27 @@ final class AppStore: ObservableObject {
     func statusTampil(_ a: Akun) -> String {
         // Status probe halaman sesi hidup paling jujur; status
         // tersimpan hanya cadangan (Talk/sesi habis).
+        // Kerja Talk yang sedang jalan paling jujur: jangan tertutup
+        // status probe sesi ("Terhubung") selagi akun menjawab di Talk.
+        if let s = statusSesi[a.id], s == "Menjawab di Talk" || s == "Mengirim…" { return s }
         if let s = SesiWeb.statusCache(a.id) { return s }
         if let s = statusSesi[a.id] { return s }
         return a.terakhirDibuka != nil ? "Terakhir dibuka" : "Belum dibuka"
     }
     static let urlMuse = URL(string: "https://muse.ai")!
     init() { muat(); terkunci = pinAktif }
+    private static let antreSimpan = DispatchQueue(label: "ms.simpan", qos: .utility)
     func simpan() {
-        let d = UserDefaults.standard
-        if let x = try? JSONEncoder().encode(akunList) { d.set(x, forKey: "ms.akun") }
-        if let x = try? JSONEncoder().encode(pesan) { d.set(x, forKey: "ms.pesan") }
-        d.set(tema.rawValue, forKey: "ms.tema")
-        d.set(pinAktif, forKey: "ms.pinAktif")
+        // Encode + tulis disk di latar (antre serial, urutan terjaga):
+        // riwayat Talk panjang tidak lagi membebani thread UI tiap simpan.
+        let akun = akunList, psn = pesan, t = tema.rawValue, pin = pinAktif
+        Self.antreSimpan.async {
+            let d = UserDefaults.standard
+            if let x = try? JSONEncoder().encode(akun) { d.set(x, forKey: "ms.akun") }
+            if let x = try? JSONEncoder().encode(psn) { d.set(x, forKey: "ms.pesan") }
+            d.set(t, forKey: "ms.tema")
+            d.set(pin, forKey: "ms.pinAktif")
+        }
     }
     func muat() {
         let d = UserDefaults.standard
@@ -280,7 +289,13 @@ final class AppStore: ObservableObject {
     }
     func tambahPesan(_ p: PesanTalk) { pesan.append(p); simpan() }
     func perbaruiPesan(id: UUID, teks: String, status: String) {
-        if let i = pesan.firstIndex(where: { $0.id == id }) { pesan[i].teks = teks; pesan[i].status = status; simpan() }
+        guard let i = pesan.firstIndex(where: { $0.id == id }) else { return }
+        // Progres sebagian yang sama tidak memicu render ulang; progres
+        // "menjawab" tidak ditulis ke disk (hanya hasil akhir/gagal),
+        // jadi polling balasan tidak meng-encode seluruh riwayat berulang.
+        if pesan[i].teks == teks && pesan[i].status == status { return }
+        pesan[i].teks = teks; pesan[i].status = status
+        if status != "menjawab" { simpan() }
     }
 }
 

@@ -78,7 +78,9 @@ struct MuseSquadApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") {
+            if ProcessInfo.processInfo.arguments.contains("-ujiTalk") {
+                UjiTalkView()
+            } else if ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") {
                 UjiGantiSesiView()
             } else if CatatUji.aktif {
                 UjiOAuthView()
@@ -487,3 +489,68 @@ struct UjiGantiSesiView: View {
     }
 }
 
+
+
+/// Layar uji Talk khusus simulator (argumen -ujiTalk): kirim lewat
+/// MesinTalk asli ke server lokal runner, lalu buktikan terukur:
+/// 1) sentuhan di tengah layar TIDAK tertahan webview Talk tersembunyi
+///    (hitTest bukan WKWebView) selagi menunggu balasan,
+/// 2) thread UI tetap berdenyut (jeda timer 100ms terburuk < 500ms),
+/// 3) balasan tetap masuk.
+struct UjiTalkView: View {
+    @StateObject private var storeUji: AppStore
+    private let akun: Akun
+    private let mesin = MesinTalk()
+    @State private var status = "menyiapkan"
+    init() {
+        let store = AppStore(); store.akunList = []; store.terkunci = false
+        let a = store.tambah(nama: "UjiTalk"); akun = a
+        SesiWeb.urlAwalUji[a.id] = URL(string: "http://127.0.0.1:8766/uji-talk")!
+        _storeUji = StateObject(wrappedValue: store)
+    }
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Uji Talk").font(.title2.bold())
+            Text(status).multilineTextAlignment(.center)
+            Button("Tombol Uji Sentuh") { status = "tombol bisa diketuk" }
+                .buttonStyle(.borderedProminent)
+        }.padding().preferredColorScheme(.dark)
+        .onAppear { jalankan() }
+    }
+    private func jalankan() {
+        CatatUji.tulis("UJI-TALK mulai")
+        var denyut = 0; var jedaTerburuk = 0.0; var terakhir = Date()
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            let kini = Date(); jedaTerburuk = max(jedaTerburuk, kini.timeIntervalSince(terakhir))
+            terakhir = kini; denyut += 1
+        }
+        let mulai = Date()
+        mesin.kirim(akun: akun, prompt: "halo uji talk", progres: { _ in }) { hasil in
+            timer.invalidate()
+            let lama = Date().timeIntervalSince(mulai)
+            switch hasil {
+            case .success(let teks):
+                let ok = teks.contains("Balasan uji talk")
+                CatatUji.tulis("UJI-TALK \(ok ? "PASS" : "FAIL") balasan-masuk lama=\(String(format: "%.1f", lama))s teks=[\(String(teks.prefix(80)))]")
+            case .failure(let e):
+                CatatUji.tulis("UJI-TALK FAIL balasan-masuk \(e.localizedDescription)")
+            }
+            CatatUji.tulis("UJI-TALK \(jedaTerburuk < 0.5 ? "PASS" : "FAIL") ui-berdenyut denyut=\(denyut) jedaTerburukMs=\(Int(jedaTerburuk * 1000))")
+            CatatUji.tulis("UJI-TALK SELESAI")
+            status = "selesai"
+        }
+        // Selagi menunggu (halaman termuat + balasan tertunda server):
+        // titik tengah layar harus mengenai UI aplikasi, bukan webview Talk.
+        for tunda in [6.0, 10.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + tunda) {
+                guard let win = UIApplication.shared.connectedScenes
+                    .compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
+                let titik = CGPoint(x: win.bounds.midX, y: win.bounds.midY)
+                let kena = win.hitTest(titik, with: nil)
+                var v: UIView? = kena; var webview = false
+                while let kini = v { if kini is WKWebView { webview = true }; v = kini.superview }
+                CatatUji.tulis("UJI-TALK \(webview ? "FAIL" : "PASS") sentuh-bebas t=\(Int(tunda)) kena=\(String(describing: type(of: kena)))")
+            }
+        }
+    }
+}

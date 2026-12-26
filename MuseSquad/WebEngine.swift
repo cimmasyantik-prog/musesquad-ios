@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 /// peluncuran -ujiOAuth). Menulis peristiwa cegatan/login aman ke
 /// Documents/uji-oauth.log supaya bisa ditarik dan diperiksa terukur.
 enum CatatUji {
-    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") || ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") }
+    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") || ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") || ProcessInfo.processInfo.arguments.contains("-ujiTalk") }
     static func tulis(_ teks: String) {
         guard aktif else { return }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -703,7 +703,7 @@ struct WebAkunView: UIViewRepresentable {
         if let urlUji = SesiWeb.urlAwalUji[sesi.akun.id] {
             wv.load(URLRequest(url: urlUji))
         } else {
-            wv.load(permintaanRegion(AppStore.urlMuse))
+            wv.load(permintaanRegion(SesiWeb.urlAwalUji[akun.id] ?? AppStore.urlMuse))
         }
         return wv
     }
@@ -1584,10 +1584,17 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             let wv = buatWebView(akun: akun)
             wv.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
             wv.alpha = 0.02
+            // AKAR "Talk ngadat, aplikasi tidak mau goyang" (v<=1.0.16):
+            // webview tersembunyi ini ditempel PALING ATAS jendela dan
+            // menerima sentuhan, jadi hampir seluruh layar tertahan dia
+            // sampai balasan selesai. Sekarang: tanpa interaksi sentuh
+            // dan disisipkan paling BELAKANG — UI tetap bisa digerakkan,
+            // digulir, dan ganti sesi/tab selagi menunggu balasan.
+            wv.isUserInteractionEnabled = false
             wv.navigationDelegate = self
             self.webView = wv
             if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first {
-                win.addSubview(wv)
+                win.insertSubview(wv, at: 0)
             }
             var sudah = false
             self.selesaiMuat = {
@@ -1635,7 +1642,7 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                 return 'GAGAL';})()
                 """
                 self.js(wv, klik) { _ in
-                    self.tungguBalasan(wv: wv, prompt: prompt, percobaan: 0, maksPercobaan: max(10, Int(batasDetik / 2)), stabilPerlu: stabilPerlu, terakhir: "", stabil: 0, progres: progres, selesai: selesai)
+                    self.tungguBalasan(wv: wv, prompt: prompt, percobaan: 0, maksPercobaan: max(10, Int(batasDetik / 2.5)), stabilPerlu: stabilPerlu, terakhir: "", stabil: 0, progres: progres, selesai: selesai)
                 }
             }
         }
@@ -1652,7 +1659,11 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         let kode = """
         (function(){var p=\(promptJSON)[0];
         var main=document.querySelector('main')||document.body;
-        var t=main.innerText||'';
+        // textContent (tanpa layout paksa seperti innerText) + ekor saja:
+        // polling tidak lagi memaksa halaman menghitung ulang tata letak
+        // seluruh percakapan tiap baca.
+        var t=main.textContent||'';
+        if(t.length>120000)t=t.substring(t.length-120000);
         var i=t.lastIndexOf(p);
         if(i<0)return '';
         var s=t.substring(i+p.length);
@@ -1665,12 +1676,14 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         """
         js(wv, kode) { hasil in
             let teks = (hasil as? String) ?? ""
-            if !teks.isEmpty { progres(teks) }
+            // Progres hanya bila berubah: teks sama tidak memicu
+            // render ulang gelembung + tulis riwayat berulang.
+            if !teks.isEmpty && teks != terakhir { progres(teks) }
             let stabilBaru = (!teks.isEmpty && teks == terakhir) ? stabil + 1 : 0
             if stabilBaru >= stabilPerlu {
                 self.bersihkan(wv); selesai(.success(teks)); return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                 self.tungguBalasan(wv: wv, prompt: prompt, percobaan: percobaan + 1, maksPercobaan: maksPercobaan, stabilPerlu: stabilPerlu,
                                    terakhir: teks.isEmpty ? terakhir : teks, stabil: stabilBaru,
                                    progres: progres, selesai: selesai)
