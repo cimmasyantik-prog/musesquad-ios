@@ -604,7 +604,7 @@ struct TalkView: View {
     @EnvironmentObject var store: AppStore
     @State private var teks = ""
     @State private var mengirim = false
-    @State private var antrean: [(tujuan: [Akun], prompt: String)] = []
+    @State private var antrean: [(tujuan: [Akun], prompt: String, ids: [UUID])] = []
     private let mesin = MesinTalk()
     var body: some View {
         NavigationStack {
@@ -649,6 +649,10 @@ struct TalkView: View {
                 Text(p.teks).foregroundColor(.white).padding(12)
                     .background(p.dariSaya ? AnyShapeStyle(store.tema.gradien) : AnyShapeStyle(Color.white.opacity(0.09)))
                     .clipShape(RoundedRectangle(cornerRadius: 18))
+                if p.status == "gagal", p.promptAsal != nil {
+                    Button("Coba lagi") { cobaLagi(p) }
+                        .font(.caption.weight(.semibold)).foregroundColor(.yellow)
+                }
             }
             if !p.dariSaya { Spacer(minLength: 40) }
         }
@@ -667,21 +671,41 @@ struct TalkView: View {
         // Antre, bukan kunci: selagi balasan ditunggu pengguna tetap bisa
         // menulis + mengirim pesan berikut, menggulir, ganti tab/sesi.
         // Mesin tetap satu webview bergantian supaya ringan.
-        antrean.append((tujuan, prompt))
+        // Gelembung SEMUA akun dibuat di muka berstatus "mengantre":
+        // @semua tidak ada lagi akun yang diam hilang menunggu giliran
+        // tanpa tanda; tiap akun berakhir selesai/gagal+alasan.
+        var ids: [UUID] = []
+        for akun in tujuan {
+            let id = UUID(); ids.append(id)
+            store.pesan.append(PesanTalk(id: id, pengirim: akun.nama,
+                teks: "Mengantre…", status: "mengantre",
+                promptAsal: prompt, akunId: akun.id))
+        }
+        store.simpan()
+        antrean.append((tujuan, prompt, ids))
         prosesAntrean()
     }
     func prosesAntrean() {
         guard !mengirim, !antrean.isEmpty else { return }
         mengirim = true
         let tugas = antrean.removeFirst()
-        kirimBerurutan(tugas.tujuan, prompt: tugas.prompt, indeks: 0)
+        kirimBerurutan(tugas.tujuan, prompt: tugas.prompt, ids: tugas.ids, indeks: 0)
     }
-    func kirimBerurutan(_ tujuan: [Akun], prompt: String, indeks: Int) {
+    func cobaLagi(_ p: PesanTalk) {
+        guard let prompt = p.promptAsal,
+              let akun = store.akunList.first(where: { $0.id == p.akunId })
+                ?? store.akunList.first(where: { $0.nama == p.pengirim })
+        else { return }
+        store.perbaruiPesan(id: p.id, teks: "Mengantre…", status: "mengantre")
+        antrean.append(([akun], prompt, [p.id]))
+        prosesAntrean()
+    }
+    func kirimBerurutan(_ tujuan: [Akun], prompt: String, ids: [UUID], indeks: Int) {
         if indeks >= tujuan.count { mengirim = false; prosesAntrean(); return }
         let akun = tujuan[indeks]
-        let id = UUID()
-        store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim"))
-        store.simpan(); store.setStatusSesi(akun, "Menjawab di Talk")
+        let id = ids[indeks]
+        store.perbaruiPesan(id: id, teks: "Mengirim…", status: "mengirim")
+        store.setStatusSesi(akun, "Menjawab di Talk")
         mesin.kirim(akun: akun, prompt: prompt, progres: { sebagian in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: sebagian, status: "menjawab") }
         }) { hasil in
@@ -696,7 +720,7 @@ struct TalkView: View {
                     store.setStatusSesi(akun, "Gagal")
                     NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
                 }
-                kirimBerurutan(tujuan, prompt: prompt, indeks: indeks + 1)
+                kirimBerurutan(tujuan, prompt: prompt, ids: ids, indeks: indeks + 1)
             }
         }
     }

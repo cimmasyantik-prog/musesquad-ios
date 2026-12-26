@@ -275,7 +275,7 @@ let skripProbeKoneksi = """
  var reRecon=/reconnecting|menyambung(kan)? ulang|menghubungkan ulang/i;
  var els=document.querySelectorAll('div,span,p,[role=alert],[role=status]');
  for(var j=0;j<els.length;j++){
-  var t=(els[j].innerText||'').trim();
+  var t=(els[j].textContent||'').trim(); if(els[j].children.length>2)continue;
   if(!t||t.length>140)continue;
   if(reDisc.test(t))disc=true;
   else if(reRecon.test(t))recon=true;
@@ -310,7 +310,7 @@ let skripBangunkan = """
  catch(e){try{window.dispatchEvent(new Event('pageshow'));}catch(e2){}}
  var btns=document.querySelectorAll('button,a');
  for(var i=0;i<btns.length;i++){
-  var t=((btns[i].innerText||'')+' '+(btns[i].getAttribute('aria-label')||'')).trim().toLowerCase();
+  var t=((btns[i].textContent||'')+' '+(btns[i].getAttribute('aria-label')||'')).trim().toLowerCase();
   if(t.length<=40&&/reconnect|sambung(kan)? ulang|hubungkan ulang/.test(t)){btns[i].click();break;}}
  return 'bangun';
 }catch(e){return '';}})()
@@ -685,6 +685,7 @@ struct WebAkunView: UIViewRepresentable {
     func makeCoordinator() -> Koordinator { Koordinator(sesi) }
     func makeUIView(context: Context) -> WKWebView {
         if let lama = sesi.webView {
+            lama.alpha = 1; lama.isUserInteractionEnabled = true
             // Sesi yang sama dipakai lagi apa adanya: TIDAK dilepas
             // dari hierarki dan TIDAK dimuat ulang di sini. Region
             // basi/terputus ditangani bangunkanSesi sesudah probe
@@ -703,11 +704,29 @@ struct WebAkunView: UIViewRepresentable {
         if let urlUji = SesiWeb.urlAwalUji[sesi.akun.id] {
             wv.load(URLRequest(url: urlUji))
         } else {
-            wv.load(permintaanRegion(SesiWeb.urlAwalUji[akun.id] ?? AppStore.urlMuse))
+            wv.load(permintaanRegion(SesiWeb.urlAwalUji[sesi.akun.id] ?? AppStore.urlMuse))
         }
         return wv
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+    /// Layar sesi ditinggal (kembali ke daftar akun / pindah tab):
+    /// webview JANGAN dilepas dari jendela — WKWebView lepas dibekukan
+    /// WebKit (timer/websocket mati, kembali tampil "terputus").
+    /// Tetap menempel paling belakang jendela, nyaris tak terlihat,
+    /// tanpa sentuh; ping latar menjaga + menyambung ulang bila putus.
+    /// Dipakai lagi: alpha/sentuh dipulihkan di makeUIView.
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Koordinator) {
+        let sesi = coordinator.sesi
+        sesi.aktifTampil = false
+        uiView.isUserInteractionEnabled = false
+        uiView.alpha = 0.02
+        if let win = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first?.windows.first {
+            uiView.frame = win.bounds
+            win.insertSubview(uiView, at: 0)
+        }
+        coordinator.mulaiPingLatar()
+    }
     final class Koordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         private var rakitan: [String: (nama: String, handle: FileHandle, url: URL, terima: Int, total: Int)] = [:]
         private var namaUnduhan: [ObjectIdentifier: String] = [:]
@@ -1054,7 +1073,7 @@ struct WebAkunView: UIViewRepresentable {
             pingLatarBerikutnya()
         }
         private func pingLatarBerikutnya() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
                 guard let self else { return }
                 if UIApplication.shared.applicationState == .active,
                    !self.sesi.aktifTampil, let wv = self.sesi.webView,
@@ -1575,7 +1594,11 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
         }
         let selesaiAsli = selesai
+        var sudahSelesai = false
         let selesai: (Result<String, Error>) -> Void = { hasil in
+            // Sekali saja + selalu terpanggil: rantai @semua tidak boleh
+            // berhenti diam gara-gara satu akun menggantung.
+            guard !sudahSelesai else { return }; sudahSelesai = true
             PenjagaLatar.bersama.selesai("talk-\(akun.id.uuidString)")
             selesaiAsli(hasil)
             if tugasLatar != .invalid { UIApplication.shared.endBackgroundTask(tugasLatar); tugasLatar = .invalid }
@@ -1603,8 +1626,14 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             }
             // Talk memakai region VPN aktif saat kirim: skrip region
             // terpasang di buatWebView + Accept-Language permintaan ini.
-            wv.load(permintaanRegion(AppStore.urlMuse))
+            wv.load(permintaanRegion(SesiWeb.urlAwalUji[akun.id] ?? AppStore.urlMuse))
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.selesaiMuat?() }
+            // Pengawas batas total: apa pun yang menggantung, akun ini
+            // berakhir dengan alasan jujur dan akun berikut tetap dikirim.
+            DispatchQueue.main.asyncAfter(deadline: .now() + batasDetik + 75) {
+                self.bersihkan(wv)
+                selesai(.failure(NSError(domain: "Talk", code: 5, userInfo: [NSLocalizedDescriptionKey: "Kehabisan waktu total — jaringan/VPN sangat lambat atau halaman menggantung; ketuk Coba lagi"])))
+            }
         }
     }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
@@ -1613,12 +1642,17 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private func js(_ wv: WKWebView, _ kode: String, _ cb: @escaping (Any?) -> Void) {
         wv.evaluateJavaScript(kode) { hasil, _ in cb(hasil) }
     }
-    private func jalankan(wv: WKWebView, prompt: String, batasDetik: Double, stabilPerlu: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void) {
+    private func jalankan(wv: WKWebView, prompt: String, batasDetik: Double, stabilPerlu: Int, progres: @escaping (String) -> Void, selesai: @escaping (Result<String, Error>) -> Void, percobaanComposer: Int = 0) {
         let promptJSON = (try? JSONSerialization.data(withJSONObject: [prompt])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
         let kode = """
         (function(){var p=\(promptJSON)[0];
         var ta=document.querySelector('textarea')||document.querySelector('[contenteditable=\"true\"]');
-        if(!ta)return 'TIDAK_ADA_COMPOSER';
+        if(!ta){
+          var pw=document.querySelector('input[type="password"]');
+          var teks=(document.body?document.body.textContent:'').slice(0,4000);
+          if(pw||/login|signin|auth/.test(location.pathname)||/sign in|log in|masuk ke akun|continue with/i.test(teks))return 'BELUM_LOGIN';
+          return 'TUNGGU_COMPOSER';
+        }
         ta.focus();
         if(ta.tagName==='TEXTAREA'){var s=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;s.call(ta,p);}
         else{ta.textContent=p;}
@@ -1627,9 +1661,24 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         return 'TERISI';})()
         """
         js(wv, kode) { hasil in
-            guard (hasil as? String) == "TERISI" else {
+            let keadaan = (hasil as? String) ?? ""
+            if keadaan == "BELUM_LOGIN" {
                 self.bersihkan(wv)
-                selesai(.failure(NSError(domain: "Talk", code: 2, userInfo: [NSLocalizedDescriptionKey: "Composer tidak ditemukan — akun mungkin belum login"])))
+                selesai(.failure(NSError(domain: "Talk", code: 4, userInfo: [NSLocalizedDescriptionKey: "Belum login / sesi kedaluwarsa — buka sesi akun ini, login ulang, lalu ketuk Coba lagi di Talk"])))
+                return
+            }
+            guard keadaan == "TERISI" else {
+                // Halaman masih memuat (VPN lambat): tunggu composer
+                // sampai ~45 detik sebelum menyerah dengan alasan jujur.
+                // Dulu sekali cek langsung gagal dan akun diam di @semua.
+                if percobaanComposer < 30 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        self.jalankan(wv: wv, prompt: prompt, batasDetik: batasDetik, stabilPerlu: stabilPerlu, progres: progres, selesai: selesai, percobaanComposer: percobaanComposer + 1)
+                    }
+                } else {
+                    self.bersihkan(wv)
+                    selesai(.failure(NSError(domain: "Talk", code: 2, userInfo: [NSLocalizedDescriptionKey: "Halaman akun tidak selesai memuat dalam 45 detik (jaringan/VPN lambat) — ketuk Coba lagi atau buka sesi akun"])))
+                }
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {

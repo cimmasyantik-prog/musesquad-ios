@@ -356,13 +356,20 @@ struct LainnyaView: View {
         tutupKeyboard()
         guard !prompt.isEmpty, !store.akunList.isEmpty else { status = "Isi pesan dan pastikan ada akun"; return }
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[\(label)] " + prompt, dariSaya: true))
-        kirimKe(store.akunList, prompt: prompt, indeks: 0)
+        let ids = store.akunList.map { akun -> UUID in
+            let id = UUID()
+            store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengantre…",
+                status: "mengantre", promptAsal: prompt, akunId: akun.id))
+            return id
+        }
+        store.simpan()
+        kirimKe(store.akunList, prompt: prompt, ids: ids, indeks: 0)
         status = "\(label) dikirim, balasan tampil di Talk"
     }
-    func kirimKe(_ tujuan: [Akun], prompt: String, indeks: Int) {
+    func kirimKe(_ tujuan: [Akun], prompt: String, ids: [UUID], indeks: Int) {
         if indeks >= tujuan.count { return }
-        let akun = tujuan[indeks]; let id = UUID()
-        store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim")); store.simpan()
+        let akun = tujuan[indeks]; let id = ids[indeks]
+        store.perbaruiPesan(id: id, teks: "Mengirim…", status: "mengirim")
         store.setStatusSesi(akun, "Menjawab di Talk")
         mesin.kirim(akun: akun, prompt: prompt, progres: { s in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }
@@ -378,7 +385,7 @@ struct LainnyaView: View {
                     store.setStatusSesi(akun, "Gagal")
                     NotifikasiLokal.bersama.kirim(judul: akun.nama, isi: "Gagal menjawab: \(e.localizedDescription)", akunId: akun.id)
                 }
-                kirimKe(tujuan, prompt: prompt, indeks: indeks + 1)
+                kirimKe(tujuan, prompt: prompt, ids: ids, indeks: indeks + 1)
             }
         }
     }
@@ -395,7 +402,7 @@ struct LainnyaView: View {
         let prompt = langkah[indeks].replacingOccurrences(of: "{{sebelumnya}}", with: sebelumnya)
         let id = UUID()
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[Rantai \(indeks + 1)] " + prompt, dariSaya: true))
-        store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim")); store.simpan()
+        store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengirim…", status: "mengirim", promptAsal: prompt, akunId: akun.id)); store.simpan()
         store.setStatusSesi(akun, "Menjawab di Talk")
         mesin.kirim(akun: akun, prompt: prompt, progres: { s in
             DispatchQueue.main.async { store.perbaruiPesan(id: id, teks: s, status: "menjawab") }

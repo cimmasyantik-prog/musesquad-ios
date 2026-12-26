@@ -375,8 +375,15 @@ struct UjiGantiSesiView: View {
         SesiWeb.urlAwalUji[b.id] = URL(string: "http://127.0.0.1:8765/uji-b")!
         _storeUji = StateObject(wrappedValue: store)
     }
+    @State private var tampilSesi = true
     var body: some View {
-        SesiAkunView(akunAwal: akunA)
+        Group {
+            if tampilSesi {
+                SesiAkunView(akunAwal: akunA)
+            } else {
+                VStack { Text("Layar lain (sesi ditinggal)") }
+            }
+        }
             .environmentObject(storeUji)
             .environmentObject(regionUji)
             .preferredColorScheme(.dark)
@@ -483,7 +490,38 @@ struct UjiGantiSesiView: View {
                 } else {
                     CatatUji.tulis("UJI-GANTI FAIL tahan-draf-tidak-reload")
                 }
-                CatatUji.tulis("UJI-GANTI SELESAI")
+                // Tinggalkan layar sesi (dismantle): webview harus tetap
+                // hidup menempel di jendela, tick jalan, kembali tanpa
+                // reload (muatan tetap) + ketikan utuh.
+                var tickTinggal = -1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.tampilSesi = false
+                    CatatUji.tulis("UJI-GANTI tinggalkan layar sesi")
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    self.js(self.akunA, "'tick='+(window.__tick||0)+' vis='+document.visibilityState") { hasil in
+                        CatatUji.tulis("UJI-GANTI A ditinggal1 \(hasil)")
+                        if let r = hasil.range(of: "tick=") {
+                            tickTinggal = Int(hasil[r.upperBound...].split(separator: " ").first ?? "") ?? -1
+                        }
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    self.js(self.akunA, "'tick='+(window.__tick||0)") { hasil in
+                        let tick2 = Int(hasil.replacingOccurrences(of: "tick=", with: "")) ?? -1
+                        CatatUji.tulis("UJI-GANTI A ditinggal2 tick=\(tick2) sebelumnya=\(tickTinggal)")
+                        CatatUji.tulis("UJI-GANTI \(tickTinggal >= 0 && tick2 > tickTinggal ? "PASS" : "FAIL") sesi-ditinggal-hidup")
+                    }
+                    self.tampilSesi = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 11) {
+                    self.js(self.akunA, "'muatan='+(window.__muatan||0)+' draf='+((document.querySelector('textarea')||{}).value||'')") { hasil in
+                        CatatUji.tulis("UJI-GANTI A kembali \(hasil)")
+                        let ok = hasil.contains("muatan=1") && hasil.contains("ketikan uji jangan hilang")
+                        CatatUji.tulis("UJI-GANTI \(ok ? "PASS" : "FAIL") kembali-tanpa-refresh")
+                        CatatUji.tulis("UJI-GANTI SELESAI")
+                    }
+                }
             }
         }
     }
@@ -499,13 +537,18 @@ struct UjiGantiSesiView: View {
 /// 3) balasan tetap masuk.
 struct UjiTalkView: View {
     @StateObject private var storeUji: AppStore
-    private let akun: Akun
+    private let akunList: [Akun]
     private let mesin = MesinTalk()
     @State private var status = "menyiapkan"
     init() {
         let store = AppStore(); store.akunList = []; store.terkunci = false
-        let a = store.tambah(nama: "UjiTalk"); akun = a
+        let a = store.tambah(nama: "UjiTalkA")
+        let b = store.tambah(nama: "UjiTalkB")
+        let c = store.tambah(nama: "UjiTalkC")
+        akunList = [a, b, c]
         SesiWeb.urlAwalUji[a.id] = URL(string: "http://127.0.0.1:8766/uji-talk")!
+        SesiWeb.urlAwalUji[b.id] = URL(string: "http://127.0.0.1:8766/uji-login")!
+        SesiWeb.urlAwalUji[c.id] = URL(string: "http://127.0.0.1:8766/uji-talk")!
         _storeUji = StateObject(wrappedValue: store)
     }
     var body: some View {
@@ -525,20 +568,33 @@ struct UjiTalkView: View {
             terakhir = kini; denyut += 1
         }
         let mulai = Date()
-        mesin.kirim(akun: akun, prompt: "halo uji talk", progres: { _ in }) { hasil in
-            timer.invalidate()
-            let lama = Date().timeIntervalSince(mulai)
-            switch hasil {
-            case .success(let teks):
-                let ok = teks.contains("Balasan uji talk")
-                CatatUji.tulis("UJI-TALK \(ok ? "PASS" : "FAIL") balasan-masuk lama=\(String(format: "%.1f", lama))s teks=[\(String(teks.prefix(80)))]")
-            case .failure(let e):
-                CatatUji.tulis("UJI-TALK FAIL balasan-masuk \(e.localizedDescription)")
+        // @semua: 3 akun berurutan, B belum login di tengah — A dan C
+        // tetap harus menjawab, B gagal dengan alasan login jelas.
+        var hasilAkun: [String] = []
+        func kirimKe(_ i: Int) {
+            if i >= akunList.count {
+                timer.invalidate()
+                let lama = Date().timeIntervalSince(mulai)
+                let balasan = hasilAkun.filter { $0.hasPrefix("sukses") }.count
+                let gagalLogin = hasilAkun.contains { $0.contains("Belum login") }
+                CatatUji.tulis("UJI-TALK \(balasan == 2 ? "PASS" : "FAIL") balasan-masuk jumlah=\(balasan) lama=\(String(format: "%.1f", lama))s")
+                CatatUji.tulis("UJI-TALK \(gagalLogin ? "PASS" : "FAIL") gagal-login-jelas")
+                CatatUji.tulis("UJI-TALK \(hasilAkun.count == 3 ? "PASS" : "FAIL") semua-akun-berakhir jumlah=\(hasilAkun.count)")
+                CatatUji.tulis("UJI-TALK \(jedaTerburuk < 0.5 ? "PASS" : "FAIL") ui-berdenyut denyut=\(denyut) jedaTerburukMs=\(Int(jedaTerburuk * 1000))")
+                CatatUji.tulis("UJI-TALK SELESAI")
+                status = "selesai"
+                return
             }
-            CatatUji.tulis("UJI-TALK \(jedaTerburuk < 0.5 ? "PASS" : "FAIL") ui-berdenyut denyut=\(denyut) jedaTerburukMs=\(Int(jedaTerburuk * 1000))")
-            CatatUji.tulis("UJI-TALK SELESAI")
-            status = "selesai"
+            mesin.kirim(akun: akunList[i], prompt: "halo uji talk", progres: { _ in }) { hasil in
+                switch hasil {
+                case .success(let teks): hasilAkun.append("sukses \(teks.prefix(40))")
+                case .failure(let e): hasilAkun.append("gagal \(e.localizedDescription)")
+                }
+                CatatUji.tulis("UJI-TALK akun\(i) \(hasilAkun.last ?? "")")
+                kirimKe(i + 1)
+            }
         }
+        kirimKe(0)
         // Selagi menunggu (halaman termuat + balasan tertunda server):
         // titik tengah layar harus mengenai UI aplikasi, bukan webview Talk.
         for tunda in [6.0, 10.0] {

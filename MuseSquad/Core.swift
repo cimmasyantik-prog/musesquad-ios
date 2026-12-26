@@ -22,6 +22,9 @@ struct PesanTalk: Identifiable, Codable {
     var waktu: Date = Date()
     var status: String = "selesai"
     var dariSaya: Bool = false
+    /// Untuk Coba lagi per akun sesudah gagal (@semua tidak diam hilang).
+    var promptAsal: String?
+    var akunId: UUID?
 }
 
 enum Tema: String, CaseIterable, Codable {
