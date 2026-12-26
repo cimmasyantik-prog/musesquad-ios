@@ -603,8 +603,10 @@ struct SesiIsiView: View {
 struct TalkView: View {
     @EnvironmentObject var store: AppStore
     @State private var teks = ""
-    @State private var mengirim = false
-    @State private var antrean: [(tujuan: [Akun], prompt: String, ids: [UUID])] = []
+    /// Jumlah batch Talk yang sedang jalan (ikon jam pasir). Tidak ada
+    /// antrean: pesan baru dan Coba lagi langsung jalan paralel walau
+    /// batch sebelumnya masih menjawab.
+    @State private var batchJalan = 0
     @State private var tanyaHapusRiwayat = false
     /// Mesin Talk yang sedang jalan, satu per akun (paralel @semua):
     /// dipegang sampai akunnya selesai, lalu dilepas.
@@ -631,7 +633,7 @@ struct TalkView: View {
                             .background(Color.white.opacity(0.09)).clipShape(RoundedRectangle(cornerRadius: 18))
                             .foregroundColor(.white)
                         Button { kirim() } label: {
-                            Image(systemName: mengirim ? "hourglass" : "paperplane.fill")
+                            Image(systemName: batchJalan > 0 ? "hourglass" : "paperplane.fill")
                                 .foregroundColor(.white).frame(width: 46, height: 46)
                                 .background(store.tema.gradien).clipShape(Circle())
                         }.disabled(teks.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -658,7 +660,6 @@ struct TalkView: View {
             .confirmationDialog("Hapus seluruh riwayat Talk?",
                                 isPresented: $tanyaHapusRiwayat, titleVisibility: .visible) {
                 Button("Hapus Riwayat", role: .destructive) {
-                    antrean.removeAll()
                     store.hapusRiwayatTalk()
                 }
                 Button("Batal", role: .cancel) {}
@@ -695,40 +696,31 @@ struct TalkView: View {
         guard !tujuan.isEmpty else { return }
         teks = ""
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: prompt, dariSaya: true))
-        // Antre, bukan kunci: selagi balasan ditunggu pengguna tetap bisa
-        // menulis + mengirim pesan berikut, menggulir, ganti tab/sesi.
-        // Mesin tetap satu webview bergantian supaya ringan.
-        // Gelembung SEMUA akun dibuat di muka berstatus "mengantre":
-        // @semua tidak ada lagi akun yang diam hilang menunggu giliran
-        // tanpa tanda; tiap akun berakhir selesai/gagal+alasan.
+        // Paralel, bukan antre/kunci: selagi balasan ditunggu pengguna
+        // tetap bisa menulis + mengirim pesan berikut (langsung jalan
+        // juga), menggulir, ganti tab/sesi. Gelembung SEMUA akun dibuat
+        // di muka berstatus "mengirim": tidak ada akun yang diam
+        // hilang; tiap akun berakhir selesai/gagal+alasan+Coba lagi.
         var ids: [UUID] = []
         for akun in tujuan {
             let id = UUID(); ids.append(id)
             store.pesan.append(PesanTalk(id: id, pengirim: akun.nama,
-                teks: "Mengantre…", status: "mengantre",
+                teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim",
                 promptAsal: prompt, akunId: akun.id))
         }
         store.simpan()
-        antrean.append((tujuan, prompt, ids))
-        prosesAntrean()
-    }
-    func prosesAntrean() {
-        guard !mengirim, !antrean.isEmpty else { return }
-        mengirim = true
-        let tugas = antrean.removeFirst()
-        kirimParalel(tugas.tujuan, prompt: tugas.prompt, ids: tugas.ids)
+        kirimParalel(tujuan, prompt: prompt, ids: ids)
     }
     func cobaLagi(_ p: PesanTalk) {
         guard let prompt = p.promptAsal,
               let akun = store.akunList.first(where: { $0.id == p.akunId })
                 ?? store.akunList.first(where: { $0.nama == p.pengirim })
         else { return }
-        store.perbaruiPesan(id: p.id, teks: "Mengantre…", status: "mengantre")
-        antrean.append(([akun], prompt, [p.id]))
-        prosesAntrean()
+        store.perbaruiPesan(id: p.id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
+        kirimParalel([akun], prompt: prompt, ids: [p.id])
     }
     /// @semua PARALEL (v1.0.20): tiap akun mesin+webview+batas waktu
-    /// sendiri, dimulai berjenjang 0,9 detik supaya muatan halaman
+    /// sendiri, dimulai berjenjang 0,4 detik supaya muatan halaman
     /// tidak menghantam UI/memory sekaligus. Dulu berurutan: akun
     /// lambat/gagal menghabiskan 150 detiknya sendiri lalu akun
     /// berikut baru mulai — screenshot Bos "3 gagal, 1 mengirim,
@@ -737,10 +729,11 @@ struct TalkView: View {
     /// menggagalkan/menahan yang lain.
     func kirimParalel(_ tujuan: [Akun], prompt: String, ids: [UUID]) {
         var sisa = tujuan.count
-        if sisa == 0 { mengirim = false; prosesAntrean(); return }
+        if sisa == 0 { return }
+        batchJalan += 1
         for (indeks, akun) in tujuan.enumerated() {
             let id = ids[indeks]
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.9) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.4) {
                 store.perbaruiPesan(id: id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
                 store.setStatusSesi(akun, "Menjawab di Talk")
                 let mesin = MesinTalk()
@@ -765,7 +758,7 @@ struct TalkView: View {
                         }
                         mesinAktif.removeAll { $0 === mesin }
                         sisa -= 1
-                        if sisa <= 0 { mengirim = false; prosesAntrean() }
+                        if sisa <= 0 { batchJalan = max(0, batchJalan - 1) }
                     }
                 }
             }

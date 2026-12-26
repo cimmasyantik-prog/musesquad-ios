@@ -379,8 +379,8 @@ struct LainnyaView: View {
         store.tambahPesan(PesanTalk(pengirim: "Saya", teks: "[\(label)] " + prompt, dariSaya: true))
         let ids = store.akunList.map { akun -> UUID in
             let id = UUID()
-            store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Mengantre…",
-                status: "mengantre", promptAsal: prompt, akunId: akun.id))
+            store.pesan.append(PesanTalk(id: id, pengirim: akun.nama, teks: "Membangunkan sesi \(akun.nama)…",
+                status: "mengirim", promptAsal: prompt, akunId: akun.id))
             return id
         }
         store.simpan()
@@ -388,11 +388,11 @@ struct LainnyaView: View {
         status = "\(label) dikirim, balasan tampil di Talk"
     }
     /// Broadcast/Transfer Skill paralel seperti Talk @semua: tiap
-    /// akun mesin sendiri berjenjang 0,9 detik, batas waktu sendiri.
+    /// akun mesin sendiri berjenjang 0,4 detik, batas waktu sendiri.
     func kirimKe(_ tujuan: [Akun], prompt: String, ids: [UUID]) {
         for (indeks, akun) in tujuan.enumerated() {
             let id = ids[indeks]
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.9) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(indeks) * 0.4) {
                 store.perbaruiPesan(id: id, teks: "Membangunkan sesi \(akun.nama)…", status: "mengirim")
                 store.setStatusSesi(akun, "Menjawab di Talk")
                 MesinTalk().kirim(akun: akun, prompt: prompt, progres: { sebagian in
