@@ -1646,12 +1646,227 @@ var adaOverlayError=function(){
     if(r.width>=window.innerWidth*0.5&&r.height>=window.innerHeight*0.4&&kuat.test(divs[j].innerText||''))return true;}
   return false;};
 var sedangBekerja=function(){
-  var btns=document.querySelectorAll('button,[role="button"]');
-  for(var i=0;i<btns.length;i++){var al=(btns[i].getAttribute('aria-label')||'').toLowerCase();
-    if(al.indexOf('stop')>=0||al.indexOf('berhenti')>=0)return true;}
+  // Cermin watcher Android yang terbukti: label aria + teks tombol,
+  // bukan aria-label saja (tombol berhenti muse.ai bisa tanpa
+  // aria-label "stop" sehingga status jujur salah "menunggu").
+  var els=document.querySelectorAll('button,[role="button"],[role="status"]');
+  var mulai=Math.max(0,els.length-500);
+  for(var i=els.length-1;i>=mulai;i--){var e=els[i];
+    if(e.getAttribute&&e.getAttribute('aria-hidden')==='true')continue;
+    var label=(((e.getAttribute&&e.getAttribute('aria-label'))||'')+' '+
+      ((e.getAttribute&&e.getAttribute('title'))||'')+' '+
+      ((e.getAttribute&&e.getAttribute('data-testid'))||'')+' '+
+      (e.tagName==='BUTTON'?(e.textContent||'').substring(0,60):'')).toLowerCase();
+    if(label.indexOf('stop generating')>=0||label.indexOf('stop response')>=0||
+       label.indexOf('berhenti membuat')>=0||label.indexOf('berhenti menjawab')>=0||
+       label==='stop'||label==='berhenti'||
+       label.indexOf('thinking')>=0||label.indexOf('berpikir')>=0||
+       label.indexOf('sedang bekerja')>=0||label.indexOf('working on')>=0)return true;}
   return false;};
+var __msBurukCache=(typeof WeakMap!=='undefined')?new WeakMap():null;
+var burukEl=function(el,akar){
+  // Cermin PAGE_TEXT_JS Android: leluhur tersembunyi (drawer/sidebar
+  // mobile yang display:none / aria-hidden / opacity 0) WAJIB dibuang.
+  // Dulu walker iOS memasukkan teks drawer tersembunyi — judul chat
+  // (= teks prompt) di drawer berada SESUDAH balasan di urutan DOM,
+  // jangkar "prompt terakhir" jatuh di judul itu, sisa sesudahnya
+  // kosong/label UI, balasan asli tidak pernah terbaca sampai batas.
+  if(__msBurukCache&&el&&__msBurukCache.has(el))return __msBurukCache.get(el);
+  var hasil=false;
+  for(var n=el;n&&n!==akar;n=n.parentElement){
+    if(__msBurukCache&&n!==el&&__msBurukCache.has(n)&&__msBurukCache.get(n)){hasil=true;break;}
+    var t=n.tagName||'';
+    if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEMPLATE'||t==='IFRAME'||
+       t==='OBJECT'||t==='EMBED'||t==='SVG'||t==='CANVAS'||t==='HEAD'||t==='TITLE'||
+       t==='NAV'||t==='ASIDE'||t==='HEADER'||t==='FOOTER'||t==='FORM'||
+       t==='BUTTON'||t==='TEXTAREA'||t==='INPUT'||t==='SELECT'){hasil=true;break;}
+    if(n.getAttribute){
+      if(n.getAttribute('contenteditable')==='true'){hasil=true;break;}
+      if(n.getAttribute('aria-hidden')==='true'||n.hidden){hasil=true;break;}
+      var role=n.getAttribute('role')||'';
+      if(role==='navigation'||role==='complementary'||role==='button'){hasil=true;break;}
+      var tanda=(((n.getAttribute('aria-label'))||'')+' '+((n.getAttribute('data-testid'))||'')+' '+
+        (typeof n.className==='string'?n.className:'')+' '+(n.id||'')).toLowerCase();
+      if(/sidebar|side-bar|scheduled|jadwal|drawer|chat-list|conversation-list|nav-panel|composer/.test(tanda)){hasil=true;break;}
+    }
+    try{var cs=getComputedStyle(n);
+      if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0')){hasil=true;break;}}catch(e){}
+  }
+  if(__msBurukCache&&el)__msBurukCache.set(el,hasil);
+  return hasil;};
+var teksElBersih=function(el){
+  var NL=String.fromCharCode(10);
+  var klon=el.cloneNode(true);
+  var buang=klon.querySelectorAll('script,style,noscript,template,svg,button,nav,aside,header,footer,form,textarea,input,select,[contenteditable="true"],[aria-hidden="true"]');
+  for(var i=0;i<buang.length;i++){if(buang[i].parentNode)buang[i].parentNode.removeChild(buang[i]);}
+  var keluar=[];
+  (function jalan(n){if(n.nodeType===3){keluar.push(n.nodeValue);return;}
+    if(n.nodeType!==1)return;var t=n.tagName;
+    if(t==='BR'){keluar.push(NL);return;}
+    var blok=/^(P|DIV|LI|UL|OL|PRE|BLOCKQUOTE|H[1-6]|TR|TABLE|SECTION|ARTICLE)$/.test(t);
+    if(blok)keluar.push(NL);
+    for(var k=0;k<n.childNodes.length;k++)jalan(n.childNodes[k]);
+    if(blok)keluar.push(NL);})(klon);
+  return keluar.join('').split(NL).map(function(l){return l.replace(/\\s+/g,' ').trim();})
+    .filter(function(l){return l;}).join(NL).trim();};
+var teksHalamanScoped=function(){
+  var NL=String.fromCharCode(10);
+  var akar=document.querySelector('main,[role="main"]')||document.body;
+  if(!akar)return '';
+  var potongan=[],total=0,head=0,walker=document.createTreeWalker(akar,NodeFilter.SHOW_TEXT),n,seen=0;
+  while((n=walker.nextNode())&&seen<12000){seen++;
+    var induk=n.parentElement;if(!induk||burukEl(induk,akar))continue;
+    var v=(n.nodeValue||'').replace(/[ \\t]+/g,' ').trim();
+    if(!v)continue;
+    potongan.push(v);total+=v.length+1;
+    while(total>60000&&head<potongan.length-1){total-=potongan[head].length+1;potongan[head]=null;head++;}}
+  var teks=potongan.slice(head).filter(function(x){return x;}).join(NL);
+  if(teks.length>30000)teks=teks.substring(teks.length-30000);
+  return teks;};
+var gulirKeBawah=function(){
+  // Daftar chat muse.ai tervirtualisasi: gelembung terakhir hanya
+  // dirender bila wadah gulirnya di bawah. Webview Talk tidak pernah
+  // digulir pengguna, jadi paksa ke bawah tiap baca balasan.
+  try{
+    var comp=cariComposer();var node=comp;
+    for(var lvl=0;node&&lvl<12;lvl++,node=node.parentElement){
+      if(node.scrollHeight>node.clientHeight+40&&node.clientHeight>120){
+        node.scrollTop=node.scrollHeight;}}
+    var akar=document.querySelector('main,[role="main"]')||document.body;
+    var semua=akar?akar.querySelectorAll('div,section'):[];var terbaik=null;
+    for(var i=0;i<semua.length;i++){var e=semua[i];
+      if(e.scrollHeight>e.clientHeight+200&&e.clientHeight>200){
+        if(!terbaik||e.scrollHeight>terbaik.scrollHeight)terbaik=e;}}
+    if(terbaik)terbaik.scrollTop=terbaik.scrollHeight;
+    window.scrollTo(0,document.documentElement.scrollHeight);
+  }catch(e){}
+  return '';};
+var kekuatanPenandaSidebar=function(baris){
+  var t=String(baris||'').trim().toLowerCase();if(!t)return 0;
+  if(t==='connected'||t==='terhubung'||/^\\d+ scheduled tasks?$/.test(t)||
+     /^\\d+ tugas terjadwal$/.test(t)||t==='search memory'||t==='cari memori'||
+     t==='search chats'||t==='cari chat'||t.indexOf('agentic feature tour')>=0||
+     t==='feature tour')return 2;
+  if(t==='tomorrow'||t==='yesterday'||t==='today'||t==='besok'||t==='kemarin'||
+     t==='hari ini'||t==='scheduled'||t==='terjadwal'||t==='new chat'||
+     t==='chat baru'||t==='new side chat'||t==='side chat baru'||
+     t==='pinned'||t==='disematkan'||t==='recent'||t==='terbaru'||
+     t==='history'||t==='riwayat'||t==='feed'||t==='goals')return 1;
+  return 0;};
+var potongEkorSidebar=function(teks){
+  var NL=String.fromCharCode(10);var baris=String(teks||'').split(NL);
+  for(var i=0;i<baris.length;i++){
+    if(kekuatanPenandaSidebar(baris[i])===0)continue;
+    var kuat=0,lemah=0,lihat=0;
+    for(var j=i;j<baris.length&&lihat<9;j++){
+      if(!baris[j].trim())continue;lihat++;
+      var k=kekuatanPenandaSidebar(baris[j]);
+      if(k===2)kuat++;else if(k===1)lemah++;}
+    if(!(kuat>=2||(kuat>=1&&lemah>=2)||lemah>=4))continue;
+    var potong=i;var prev=i-1;
+    while(prev>=0&&!baris[prev].trim())prev--;
+    if(prev>=0){var pt=baris[prev].trim();
+      if(kekuatanPenandaSidebar(baris[i])===2&&pt.length<=30&&
+         !/[.!?:]$/.test(pt))potong=prev;}
+    return baris.slice(0,potong).join(NL).trim();}
+  return teks;};
+var didominasiSidebar=function(teks){
+  var sisa=potongEkorSidebar(teks).trim();
+  if(sisa)return false;
+  var baris=String(teks||'').split(String.fromCharCode(10));
+  for(var i=0;i<baris.length;i++)if(kekuatanPenandaSidebar(baris[i])===2)return true;
+  return false;};
+var saringBalasan=function(s){
+  if(!s)return '';var NL=String.fromCharCode(10);
+  // Ekor sidebar dipotong SEBELUM label dibuang satu-satu, kalau
+  // tidak klaster penandanya hilang dan judul chat + daftar riwayat
+  // sesudah balasan ikut terbaca sebagai isi balasan.
+  s=potongEkorSidebar(String(s));
+  var baris=String(s).split(NL),hasilB=[];
+  var label={'Message':1,'Pesan':1,'Chats':1,'Call':1,'Invite':1,'Connected':1,
+    'See all':1,'Yesterday':1,'Today':1,'Tomorrow':1,'Search memory':1,'Copy':1,
+    'Salin':1,'Retry':1,'Coba lagi':1,'New chat':1,'Chat baru':1,'Feed':1,'Goals':1};
+  for(var i=0;i<baris.length;i++){var x=baris[i].trim();if(!x)continue;var r=x.toLowerCase();
+    var bentukKode=(x.indexOf('{')>=0||x.indexOf('}')>=0||x.indexOf('=')>=0||
+      x.indexOf(';')>=0||x.indexOf('/_next/')>=0||x.length>110);
+    if(bentukKode&&(r.indexOf('turbopack')>=0||r.indexOf('__next_f')>=0||
+       r.indexOf('__next_data__')>=0||r.indexOf('webpackchunk')>=0||
+       r.indexOf('static/chunks')>=0||r.indexOf('self.__')>=0))continue;
+    if(label[x])continue;
+    if(/^(message muse|kirim pesan|tulis pesan)/i.test(x))break;
+    x=x.replace(/\\bnonce\\s*[=:]\\s*"?[A-Za-z0-9+/=_-]{12,}"?/gi,'')
+       .replace(/\\b[A-Za-z0-9+/=_-]{64,}\\b/g,'').trim();
+    if(!x)continue;
+    if(/^[A-Za-z0-9+/=_-]{40,}$/.test(x))continue;
+    var spasi=(x.match(/ /g)||[]).length;
+    if(x.length>160&&spasi/x.length<0.08&&(x.indexOf(';')>=0||x.indexOf('{')>=0))continue;
+    hasilB.push(x);}
+  var jadi=potongEkorSidebar(hasilB.join(NL).trim());
+  jadi=jadi.replace(/\\n[ \\t]*message[ \\t]*\\n[ \\t\\n]*(muse|Muse|claude)[ \\t]*$/i,'').trim();
+
+  if(/^(thinking|berpikir)/i.test(jadi)&&jadi.length<40)return '';
+  return jadi;};
+var ekstrakSesudahPrompt=function(gabung,p){
+  // SEMUA kemunculan prompt dinilai dari yang terakhir (cermin
+  // promptCandidateEnds Android): judul chat = prompt bisa muncul
+  // sesudah gelembung asli; kandidat sidebar/kosong ditolak dan
+  // kandidat gelembung asli sebelumnya dipakai. Dulu iOS hanya
+  // lastIndexOf -> kosong selamanya walau balasan tampil.
+  if(!gabung||!p)return '';
+  var ends=[];var dari=0;
+  while(true){var idx=gabung.indexOf(p,dari);if(idx<0)break;
+    var end=idx+p.length;if(ends.indexOf(end)<0)ends.push(end);dari=idx+1;}
+  var norm='',peta=[],terakhirSpasi=true;
+  for(var i=0;i<gabung.length;i++){var c=gabung[i];
+    if(/\\s/.test(c)){if(!terakhirSpasi){norm+=' ';peta.push(i);terakhirSpasi=true;}}
+    else{norm+=c;peta.push(i);terakhirSpasi=false;}}
+  var pNorm=p.replace(/\\s+/g,' ').trim();dari=0;
+  if(pNorm){while(true){var ni=norm.indexOf(pNorm,dari);if(ni<0)break;
+    var endN=ni+pNorm.length-1;
+    var end2=endN<peta.length?peta[endN]+1:gabung.length;
+    if(ends.indexOf(end2)<0)ends.push(end2);dari=ni+1;}}
+  ends.sort(function(a,b){return a-b;});
+  for(var k=ends.length-1;k>=0;k--){
+    if(ends[k]>=gabung.length)continue;
+    var mentah=gabung.substring(ends[k]);
+    var bersih=saringBalasan(mentah);
+    if(!bersih)continue;
+    if(bersih===pNorm)continue;
+    if(didominasiSidebar(mentah))continue;
+    return bersih;}
+  return '';};
+var asistenTerakhir=function(){
+  var akar=document.querySelector('main,[role="main"]')||document.body;
+  if(!akar)return {teks:'',jumlah:0};
+  var els=akar.querySelectorAll('[data-message-author-role="assistant"],[data-testid*="assistant"]');
+  var daftar=[];
+  for(var i=0;i<els.length;i++){var el=els[i];
+    if(burukEl(el,akar))continue;
+    if(el.querySelector('textarea,[contenteditable="true"]'))continue;
+    var t=saringBalasan(teksElBersih(el));
+    if(t)daftar.push(t);}
+  return {teks:daftar.length?daftar[daftar.length-1]:'',jumlah:daftar.length};};
 """
 
+/// Mesin Talk v1.0.21 (balasan terbaca + streaming): akar screenshot
+/// Bos v1.0.20 "Terkirim — menunggu balasan… 35 detik" semua akun:
+/// 1) Ekstraksi hanya jangkar prompt TERAKHIR; judul chat/drawer
+///    tersembunyi (= teks prompt) sesudah balasan di DOM membuat
+///    hasil kosong selamanya. Sekarang semua kandidat dinilai
+///    (ekstrakSesudahPrompt), drawer tersembunyi dibuang burukEl,
+///    gelembung asisten dibandingkan baseline sebelum kirim, dan
+///    cadangan selisih-baseline bila gelembung prompt tervirtualisasi
+///    keluar DOM (cermin Logic Android v1.7.6 yang terbukti).
+/// 2) Webview menyusut 360x620 mengubah layout/virtualisasi SPA;
+///    kembali layar penuh di belakang alpha 0,01 (cermin Android),
+///    wadah chat digulir ke bawah tiap baca supaya gelembung
+///    terakhir dirender.
+/// 3) Verifikasi palsu "composer kosong = terkirim" dicabut: wajib
+///    indikator bekerja / gelembung prompt / balasan terbaca; ambigu
+///    dimuat ulang anti-dobel, bukan menunggu batas 5 menit.
+/// 4) Polling 1,2 detik, teks sebagian langsung tampil di gelembung
+///    yang sama, selesai saat teks stabil + indikator hilang.
+///
 /// Mesin Talk v1.0.20: satu mesin = satu akun = satu pekerjaan, jadi
 /// @semua bisa jalan PARALEL (tiap akun mesin+webview+batas waktunya
 /// sendiri; satu akun lambat tidak menghabiskan waktu akun lain —
@@ -1694,6 +1909,10 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private var fase = "menyiapkan"
     private var upaya: [String] = []
     private var baselinePrompt = -1
+    private var baselineTeks = ""
+    private var baselineAsisten = ""
+    private var baselineJumlahAsisten = -1
+    private var adaProgres = false
     private var terakhirBangun = Date.distantPast
 
     func kirim(akun: Akun, prompt: String, batasDetik: Double = 300, stabilPerlu: Int = 3,
@@ -1708,7 +1927,9 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         akunJob = akun; promptJob = prompt; batasJob = batasDetik
         stabilPerluJob = stabilPerlu; progresJob = progres; statusJob = status
         selesaiJob = selesai; fase = "membangunkan sesi"; upaya = []
-        baselinePrompt = -1; terakhirBangun = Date.distantPast
+        baselinePrompt = -1; baselineTeks = ""; baselineAsisten = ""
+        baselineJumlahAsisten = -1; adaProgres = false
+        terakhirBangun = Date.distantPast
         PenjagaLatar.bersama.mulai("talk-\(akun.id.uuidString)", maksDetik: 660)
         tugasLatar = UIApplication.shared.beginBackgroundTask(withName: "talk-\(akun.nama)") { [weak self] in
             guard let self, self.tugasLatar != .invalid else { return }
@@ -1733,11 +1954,12 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             self.statusJob("Membangunkan sesi \(akun.nama)…")
             let wv = buatWebView(akun: akun)
             if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first {
-                // Lebih kecil dari jendela penuh: 6 webview Talk paralel
-                // tidak ikut merender seukuran layar semua (UI ngadat).
-                wv.frame = CGRect(x: 0, y: 0,
-                                  width: min(win.bounds.width, 360),
-                                  height: min(win.bounds.height, 620))
+                // Layar penuh seperti sesi manual (cermin mesin Android
+                // yang terbukti): penyusutan 360x620 v1.0.20 mengubah
+                // layout + virtualisasi daftar chat muse.ai sehingga
+                // gelembung balasan tidak dirender/terbaca. Tetap di
+                // belakang alpha 0,01 tanpa sentuh: UI fleksibel.
+                wv.frame = win.bounds
                 // Di belakang + tanpa sentuh: UI tetap bisa digerakkan,
                 // digulir, ganti tab/sesi selagi menunggu balasan.
                 wv.alpha = 0.01
@@ -1805,7 +2027,7 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             }
         }
         wv.evaluateJavaScript(kode) { hasil, _ in sekali(hasil) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { sekali(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { sekali(nil) }
     }
 
     private func bangunkan(_ wv: WKWebView, paksa: Bool = false) {
@@ -1828,9 +2050,13 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
         var bekerja = false
         var errorHalaman = false
         var tombolSiap = false
+        var baselineTeks = ""
+        var baselineAsisten = ""
+        var baselineJumlahAsisten = -1
     }
 
     private func probe(_ wv: WKWebView, _ cb: @escaping (Probe) -> Void) {
+        let ambilBaseline = baselinePrompt < 0
         let kode = """
         (function(){\(kodeAlatTalk)
         var p=\(promptJSON)[0];
@@ -1849,9 +2075,14 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
           if(/sign in|log in|masuk ke akun|continue with/i.test(teks)&&/(email|otp|verification code|kode verifikasi|password|kata sandi)/i.test(teks))login=true;
         }
         var btn=comp?cariTombolKirim(comp):null;
+        var baseTeks='',baseAsisten='',baseJumlah=-1;
+        if(\(ambilBaseline ? "true" : "false")&&comp){gulirKeBawah();
+          baseTeks=teksHalamanScoped();
+          var as=asistenTerakhir();baseAsisten=as.teks;baseJumlah=as.jumlah;}
         return JSON.stringify({login:login,composer:!!comp,composerAdaPrompt:compAda,
           jumlahPrompt:jumlah,bekerja:sedangBekerja(),errorHalaman:adaOverlayError(),
-          tombolSiap:!!btn&&!btn.disabled});})()
+          tombolSiap:!!btn&&!btn.disabled,baselineTeks:baseTeks,
+          baselineAsisten:baseAsisten,baselineJumlahAsisten:baseJumlah});})()
         """
         js(wv, kode) { hasil in
             var pr = Probe()
@@ -1865,6 +2096,9 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                 pr.bekerja = (o["bekerja"] as? Bool) ?? false
                 pr.errorHalaman = (o["errorHalaman"] as? Bool) ?? false
                 pr.tombolSiap = (o["tombolSiap"] as? Bool) ?? false
+                pr.baselineTeks = (o["baselineTeks"] as? String) ?? ""
+                pr.baselineAsisten = (o["baselineAsisten"] as? String) ?? ""
+                pr.baselineJumlahAsisten = (o["baselineJumlahAsisten"] as? NSNumber)?.intValue ?? -1
             }
             cb(pr)
         }
@@ -1899,7 +2133,12 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                 return
             }
             if pr.valid && pr.composer && !pr.errorHalaman {
-                if self.baselinePrompt < 0 { self.baselinePrompt = pr.jumlahPrompt }
+                if self.baselinePrompt < 0 {
+                    self.baselinePrompt = pr.jumlahPrompt
+                    self.baselineTeks = pr.baselineTeks
+                    self.baselineAsisten = pr.baselineAsisten
+                    self.baselineJumlahAsisten = pr.baselineJumlahAsisten
+                }
                 self.isiComposer(wv: wv, tahap: tahap, metode: 1)
                 return
             }
@@ -2056,9 +2295,34 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                     }
                     let gelembung = !pr.composerAdaPrompt && self.baselinePrompt >= 0
                         && pr.jumlahPrompt > self.baselinePrompt
-                    if pr.bekerja || gelembung || (!pr.composerAdaPrompt && lewat > 2.5) {
+                    // Bukti terkirim wajib nyata (cermin sendEvidence
+                    // Android): indikator bekerja / gelembung prompt.
+                    // "Composer kosong saja" v1.0.20 adalah verifikasi
+                    // palsu — pesan yang tidak pernah terkirim divonis
+                    // terkirim lalu ditunggu sampai batas 5 menit.
+                    if pr.bekerja || gelembung {
                         self.statusJob("Terkirim — menunggu balasan…")
                         self.tungguBalasan(wv: wv)
+                        return
+                    }
+                    if !pr.composerAdaPrompt && lewat > 12 {
+                        // Ambigu: kolom kosong, belum ada bukti. Baca
+                        // balasan sekali — terbaca = benar terkirim;
+                        // kosong = muat ulang anti-dobel tahap berikut
+                        // (prompt tampil di riwayat -> tidak kirim dobel,
+                        // tidak tampil -> kirim ulang), bukan menunggu batas.
+                        self.bacaBalasan(wv) { [weak self] teks, _, _ in
+                            guard let self, !self.sudahSelesai else { return }
+                            let bersih = bersihkanTeksBalasanTalk(teks)
+                            if !bersih.isEmpty {
+                                self.adaProgres = true
+                                self.progresJob(bersih)
+                                self.tungguBalasan(wv: wv)
+                            } else {
+                                self.tahapBerikutnya(wv: wv, tahap: tahap,
+                                    penyebab: "kolom chat kosong tetapi prompt/balasan tidak tampil, pengiriman belum terbukti")
+                            }
+                        }
                         return
                     }
                     if pr.composerAdaPrompt && !cobaEnter && lewat > 5 {
@@ -2120,11 +2384,11 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
     private func tungguBalasan(wv: WKWebView) {
         fase = "menunggu balasan"
         tungguBalasanPoll(wv: wv, mulai: Date(), terakhir: "", stabil: 0,
-                          muatUlangSudah: false, statusTerakhir: Date.distantPast)
+                          jumlahMuatUlang: 0, statusTerakhir: Date.distantPast)
     }
 
     private func tungguBalasanPoll(wv: WKWebView, mulai: Date, terakhir: String, stabil: Int,
-                                   muatUlangSudah: Bool, statusTerakhir: Date) {
+                                   jumlahMuatUlang: Int, statusTerakhir: Date) {
         guard !sudahSelesai else { return }
         let lewat = Date().timeIntervalSince(mulai)
         let batasKeras = batasJob >= 300 ? 600.0 : batasJob + 30
@@ -2141,29 +2405,41 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
             guard let self, !self.sudahSelesai else { return }
             let teks = bersihkanTeksBalasanTalk(teksMentah)
             var statusBaru = statusTerakhir
-            if !teks.isEmpty && teks != terakhir { self.progresJob(teks) }
-            if teks.isEmpty && Date().timeIntervalSince(statusTerakhir) > 15 {
-                statusBaru = Date()
-                let menit = max(1, Int(self.batasJob / 60))
-                self.statusJob(bekerja
-                    ? "Menjawab… sudah \(Int(lewat)) detik, tetap ditunggu (batas \(menit) menit, diperpanjang selama akun bekerja)"
-                    : "Terkirim — menunggu balasan… sudah \(Int(lewat)) detik (batas \(menit) menit)")
+            // Streaming: teks sebagian langsung tampil di gelembung
+            // yang sama begitu muncul, tidak menunggu stabil/batas.
+            if !teks.isEmpty && teks != terakhir {
+                self.adaProgres = true
+                self.progresJob(teks)
             }
-            let stabilBaru = (!teks.isEmpty && teks == terakhir && !bekerja) ? stabil + 1 : 0
-            if stabilBaru >= self.stabilPerluJob {
+            if teks.isEmpty && !self.adaProgres
+                && Date().timeIntervalSince(statusTerakhir) > 5 {
+                statusBaru = Date()
+                self.statusJob(bekerja
+                    ? "Menjawab… \(Int(lewat)) detik"
+                    : "Terkirim — menunggu balasan… \(Int(lewat)) detik")
+            }
+            let stabilBaru = (!teks.isEmpty && teks == terakhir) ? stabil + 1 : 0
+            // Selesai: teks stabil + indikator bekerja hilang; atau
+            // teks tidak berubah ~11 detik walau indikator macet.
+            if (!bekerja && stabilBaru >= self.stabilPerluJob) || stabilBaru >= 9 {
                 self.tuntaskan(.success(teks)); return
             }
             // Halaman error / membeku sesudah terkirim dan belum ada
             // teks: muat ulang sekali — percakapan tersimpan di server,
             // balasan tampil lagi sesudah muat ulang (anti-dobel tidak
             // mengirim ulang apa pun di fase ini).
-            if !muatUlangSudah && teks.isEmpty && lewat > 20 && (errorHalaman || (!bekerja && lewat > 90)) {
-                self.upaya.append("halaman \(errorHalaman ? "error" : "diam") saat menunggu balasan: muat ulang sekali")
-                self.statusJob("Halaman diam — dimuat ulang sekali, balasan tetap ditunggu…")
+            if teks.isEmpty && ((errorHalaman && lewat > 15 && jumlahMuatUlang < 2)
+                || (!bekerja && lewat > 45 && jumlahMuatUlang < 1)
+                || (lewat > 150 && jumlahMuatUlang < 2)) {
+                self.upaya.append("halaman \(errorHalaman ? "error" : "diam") saat menunggu balasan: muat ulang ke-\(jumlahMuatUlang + 1)")
+                if !self.adaProgres {
+                    self.statusJob("Halaman diam — dimuat ulang, balasan tetap ditunggu…")
+                }
                 wv.reload()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                     self?.tungguBalasanPoll(wv: wv, mulai: mulai, terakhir: terakhir, stabil: 0,
-                                            muatUlangSudah: true, statusTerakhir: statusBaru)
+                                            jumlahMuatUlang: jumlahMuatUlang + 1,
+                                            statusTerakhir: statusBaru)
                 }
                 return
             }
@@ -2179,100 +2455,111 @@ final class MesinTalk: NSObject, WKNavigationDelegate {
                 }
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 self?.tungguBalasanPoll(wv: wv, mulai: mulai,
                                         terakhir: teks.isEmpty ? terakhir : teks,
                                         stabil: stabilBaru,
-                                        muatUlangSudah: muatUlangSudah,
+                                        jumlahMuatUlang: jumlahMuatUlang,
                                         statusTerakhir: statusBaru)
             }
         }
     }
 
-    /// Baca HANYA gelembung balasan terakhir sesudah gelembung prompt
-    /// pengguna (v1.0.18): klon elemen, buang script/style/tombol/nav
-    /// dari klon, ambil teksnya saja — tanpa dump script TURBOPACK/
-    /// nonce, sidebar, atau riwayat lama. Cadangan: jalan node teks
-    /// terlihat di <main>, ambil sesudah prompt terakhir. Sekalian
-    /// laporkan indikator bekerja + overlay error untuk batas bertahap.
+    /// Baca balasan v1.0.21, empat jalur berurutan (semua hanya
+    /// gelembung/teks scoped bersih, tanpa script/nonce/sidebar):
+    /// 1) Gelembung sesudah gelembung prompt — TANPA syarat terlihat
+    ///    di layar (gelembung virtualisasi/di luar guliran dulu
+    ///    dibuang terlihatEl), drawer tersembunyi dibuang burukEl.
+    /// 2) Gelembung asisten terakhir yang BARU dibanding baseline
+    ///    sebelum kirim (jumlah naik / teks berubah).
+    /// 3) Teks scoped sesudah prompt, semua kandidat kemunculan
+    ///    dinilai (judul chat = prompt tidak lagi menjebak).
+    /// 4) Selisih baris terhadap baseline halaman sebelum kirim
+    ///    (gelembung prompt keluar DOM karena virtualisasi).
+    /// Wadah chat digulir ke bawah dulu supaya gelembung terakhir
+    /// benar-benar dirender SPA.
     private func bacaBalasan(_ wv: WKWebView, _ cb: @escaping (String, Bool, Bool) -> Void) {
+        let baseAsistenJSON = (try? JSONSerialization.data(withJSONObject: [baselineAsisten]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
         let kode = """
-        (function(){\(kodeAlatTalk)var p=\(promptJSON)[0];var NL=String.fromCharCode(10);
+        (function(){\(kodeAlatTalk)var p=\(promptJSON)[0];
+        gulirKeBawah();
         var bekerja=sedangBekerja(),errH=adaOverlayError();
-        function hasil(teks){return JSON.stringify({teks:teks||'',bekerja:bekerja,errorHalaman:errH});}
-        var akar=document.querySelector('main')||document.body;if(!akar)return hasil('');
-        var BUANG='script,style,noscript,template,svg,button,nav,aside,header,footer,form,textarea,input,select,[contenteditable="true"],[aria-hidden="true"]';
-        function buruk(el){while(el&&el!==akar){var t=el.tagName;
-          if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEMPLATE'||t==='SVG'||t==='NAV'||t==='ASIDE'||t==='HEADER'||t==='FOOTER'||t==='FORM'||t==='BUTTON'||t==='TEXTAREA'||t==='INPUT'||t==='SELECT')return true;
-          if(el.getAttribute&&el.getAttribute('contenteditable')==='true')return true;
-          var c=(typeof el.className==='string'?el.className:'');
-          if(/sidebar|composer/i.test(c))return true;
-          el=el.parentElement;}return false;}
-        function teksEl(el){var klon=el.cloneNode(true);
-          var buang=klon.querySelectorAll(BUANG);
-          for(var i=0;i<buang.length;i++){if(buang[i].parentNode)buang[i].parentNode.removeChild(buang[i]);}
-          var keluar=[];
-          (function jalan(n){if(n.nodeType===3){keluar.push(n.nodeValue);return;}
-            if(n.nodeType!==1)return;var t=n.tagName;
-            if(t==='BR'){keluar.push(NL);return;}
-            var blok=/^(P|DIV|LI|UL|OL|PRE|BLOCKQUOTE|H[1-6]|TR|TABLE|SECTION|ARTICLE)$/.test(t);
-            if(blok)keluar.push(NL);
-            for(var k=0;k<n.childNodes.length;k++)jalan(n.childNodes[k]);
-            if(blok)keluar.push(NL);})(klon);
-          return keluar.join('').split(NL).map(function(l){return l.replace(/\\s+/g,' ').trim();})
-            .filter(function(l){return l;}).join(NL).trim();}
-        function saring(s){if(!s)return '';var baris=s.split(NL),hasilB=[];
-          var label={'Message':1,'Pesan':1,'Chats':1,'Call':1,'Invite':1,'Connected':1,'See all':1,'Yesterday':1,'Today':1,'Search memory':1,'Copy':1,'Salin':1};
-          for(var i=0;i<baris.length;i++){var x=baris[i].trim();if(!x)continue;var r=x.toLowerCase();
-            if(r.indexOf('turbopack')>=0||r.indexOf('__next_f')>=0||r.indexOf('__next_data__')>=0||r.indexOf('webpackchunk')>=0)break;
-            if(r.indexOf('static/chunks')>=0||r.indexOf('self.__')>=0)continue;
-            if(label[x])continue;
-            if(/^(message muse|kirim pesan|tulis pesan)/i.test(x))break;
-            x=x.replace(/\\bnonce\\s*[=:]\\s*"?[A-Za-z0-9+/=_-]{12,}"?/gi,'')
-               .replace(/\\b[A-Za-z0-9+/=_-]{64,}\\b/g,'').trim();
-            if(!x)continue;
-            if(/^[A-Za-z0-9+/=_-]{40,}$/.test(x))continue;
-            var spasi=(x.match(/ /g)||[]).length;
-            if(x.length>160&&spasi/x.length<0.08&&(x.indexOf(';')>=0||x.indexOf('{')>=0))continue;
-            hasilB.push(x);}
-          var jadi=hasilB.join(NL).trim();
-          if(/^(thinking|berpikir)/i.test(jadi)&&jadi.length<40)return '';
-          return jadi;}
-        var calon=[].slice.call(akar.querySelectorAll('[data-message-author-role],[data-testid*="message"],[class*="markdown"],[class*="prose"],article,[role="article"]')).slice(-14);
+        function hasil(teks,halaman){return JSON.stringify({teks:teks||'',
+          halaman:halaman||'',bekerja:bekerja,errorHalaman:errH});}
+        var akar=document.querySelector('main,[role="main"]')||document.body;
+        if(!akar)return hasil('','');
+        var normP=normT(p);
+        var calon=[].slice.call(akar.querySelectorAll(
+          '[data-message-author-role],[data-testid*="message"],[class*="markdown"],[class*="prose"],article,[role="article"]')).slice(-20);
         var daftar=[];
         for(var i=0;i<calon.length;i++){var el=calon[i];
-          if(buruk(el)||!terlihatEl(el))continue;
+          if(burukEl(el,akar))continue;
           if(el.querySelector('textarea,[contenteditable="true"]'))continue;
-          var t=teksEl(el);
-          if(t&&t.length<60000)daftar.push(t);}
+          var t=teksElBersih(el);
+          if(t&&t.length<60000&&daftar[daftar.length-1]!==t)daftar.push(t);}
         var idxPengguna=-1;
-        for(var i=daftar.length-1;i>=0;i--){
-          if(daftar[i]===p||(daftar[i].indexOf(p)>=0&&daftar[i].length<=p.length+120)){idxPengguna=i;break;}}
+        for(var i=daftar.length-1;i>=0;i--){var nd=normT(daftar[i]);
+          if(nd===normP||(nd.indexOf(normP)>=0&&nd.length<=normP.length+120)){idxPengguna=i;break;}}
         if(idxPengguna>=0){
           for(var j=daftar.length-1;j>idxPengguna;j--){
-            if(daftar[j].indexOf(p)>=0)continue;
-            var bersih=saring(daftar[j]);
-            if(bersih)return hasil(bersih);}}
-        var potongan=[],walker=document.createTreeWalker(akar,NodeFilter.SHOW_TEXT),n;
-        while((n=walker.nextNode())){var induk=n.parentElement;
-          if(!induk||buruk(induk))continue;
-          var v=n.nodeValue;if(v&&v.trim())potongan.push(v.trim());}
-        var gabung=potongan.join(NL);
-        var idx=gabung.lastIndexOf(p);
-        if(idx>=0)return hasil(saring(gabung.substring(idx+p.length)));
-        var norm=function(s){return s.replace(/\\s+/g,' ');};
-        var g2=norm(gabung),p2=norm(p).trim(),i2=g2.lastIndexOf(p2);
-        if(i2<0)return hasil('');
-        return hasil(saring(g2.substring(i2+p2.length).trim()));})()
+            if(normT(daftar[j]).indexOf(normP)>=0&&
+               normT(daftar[j]).length<=normP.length+120)continue;
+            var bersih=saringBalasan(daftar[j]);
+            if(bersih&&normT(bersih)!==normP)return hasil(bersih,'');}}
+        var baseAsisten=\(baseAsistenJSON)[0];
+        var baseJumlah=\(baselineJumlahAsisten);
+        var as=asistenTerakhir();
+        if(as.teks&&baseJumlah>=0&&
+           (as.jumlah>baseJumlah||normT(as.teks)!==normT(baseAsisten))&&
+           normT(as.teks)!==normP)return hasil(as.teks,'');
+        var gabung=teksHalamanScoped();
+        var ekstrak=ekstrakSesudahPrompt(gabung,p);
+        if(ekstrak)return hasil(ekstrak,'');
+        return hasil('',gabung.substring(Math.max(0,gabung.length-20000)));})()
         """
-        js(wv, kode) { hasil in
+        js(wv, kode) { [weak self] hasil in
+            guard let self else { cb("", false, false); return }
             if let s = hasil as? String, let d = s.data(using: .utf8),
                let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                cb((o["teks"] as? String) ?? "",
+                var teks = (o["teks"] as? String) ?? ""
+                if teks.isEmpty, let halaman = o["halaman"] as? String, !halaman.isEmpty {
+                    teks = self.balasanDariBaseline(halaman)
+                }
+                cb(teks,
                    (o["bekerja"] as? Bool) ?? false,
                    (o["errorHalaman"] as? Bool) ?? false)
             } else { cb("", false, false) }
         }
+    }
+
+    /// Cadangan selisih-baseline (cermin extractReplyFallback
+    /// Android): baris teks scoped sekarang yang tidak ada di
+    /// baseline sebelum kirim, tanpa prompt/label UI/penanda
+    /// sidebar kuat. Baseline kosong = tidak ada cadangan, riwayat
+    /// lama tidak pernah diangkat jadi balasan tanpa pembanding.
+    private func balasanDariBaseline(_ teksHalaman: String) -> String {
+        guard !baselineTeks.isEmpty else { return "" }
+        let barisBaseline = Set(baselineTeks.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty })
+        let labelUI: Set<String> = ["Message", "Pesan", "Chats", "Call", "Invite",
+            "Connected", "Terhubung", "See all", "Yesterday", "Today", "Tomorrow",
+            "Kemarin", "Hari ini", "Besok", "Search memory", "Cari memori",
+            "Copy", "Salin", "Retry", "Coba lagi", "New chat", "Chat baru",
+            "Feed", "Goals", "Muse", "Muse"]
+        let promptBersih = promptJob.trimmingCharacters(in: .whitespacesAndNewlines)
+        var hasil: [String] = []
+        for baris in teksHalaman.components(separatedBy: "\n") {
+            let t = baris.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || barisBaseline.contains(t) { continue }
+            if t == promptBersih || labelUI.contains(t) { continue }
+            hasil.append(t)
+        }
+        let gabung = bersihkanTeksBalasanTalk(hasil.joined(separator: "\n"))
+        // Sisa yang hanya judul prompt/placeholder bukan balasan.
+        if gabung == promptBersih { return "" }
+        return gabung
     }
 
     func cekToken(akun: Akun, selesai: @escaping (String) -> Void) {

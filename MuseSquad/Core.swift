@@ -38,12 +38,18 @@ func bersihkanTeksBalasanTalk(_ teks: String) -> String {
         var baris = barisMentah.trimmingCharacters(in: .whitespaces)
         if baris.isEmpty { continue }
         let rendah = baris.lowercased()
-        // Penanda dump script halaman: semua sesudahnya kode, potong di sini.
-        if rendah.contains("turbopack") || rendah.contains("__next_f")
-            || rendah.contains("__next_data__") || rendah.contains("webpackchunk") {
-            break
+        // Baris dump script halaman dibuang per baris (bentuk kode
+        // wajib): dulu "break" membuang SELURUH balasan asli yang
+        // kebetulan menyebut Turbopack/nonce dalam prosa, dan balasan
+        // sesudah satu baris dump tidak pernah tampil.
+        let bentukKode = baris.contains("{") || baris.contains("}")
+            || baris.contains("=") || baris.contains(";")
+            || baris.contains("/_next/") || baris.count > 110
+        if bentukKode && (rendah.contains("turbopack") || rendah.contains("__next_f")
+            || rendah.contains("__next_data__") || rendah.contains("webpackchunk")
+            || rendah.contains("static/chunks") || rendah.contains("self.__")) {
+            continue
         }
-        if rendah.contains("static/chunks") || rendah.contains("self.__") { continue }
         // Buang token nonce/hash panjang yang menempel di baris prosa.
         baris = baris.replacingOccurrences(
             of: #"(?i)\bnonce\s*[=:]\s*"?[A-Za-z0-9+/=_-]{12,}"?"#,
