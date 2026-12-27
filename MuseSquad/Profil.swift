@@ -22,7 +22,18 @@ struct ProfilAkun: Codable, Equatable {
     /// foto profil; gambar yang gagal dimuat jatuh ke huruf awal.
     var fotoUrl: String = ""
     var diperbarui: Date = Date()
-    var kosong: Bool { nama.isEmpty && fotoData == nil && fotoUrl.isEmpty }
+    /// Foto manual pilihan pengguna di lembar Edit Akun (v1.0.26):
+    /// JPEG persegi maks 512px, tersimpan permanen per akun di
+    /// cache yang sama, dan UTAMA di atas foto profil Muse
+    /// otomatis. Dihapus pengguna = kembali ke foto profil Muse
+    /// otomatis, atau huruf awal bila itu pun belum terbaca.
+    /// Optional supaya cache lama (tanpa kunci ini) tetap terbaca.
+    var fotoManualData: Data?
+    var fotoManualDiperbarui: Date?
+    var kosong: Bool {
+        nama.isEmpty && fotoData == nil && fotoUrl.isEmpty
+            && fotoManualData == nil
+    }
 }
 
 enum ProfilMuse {
@@ -119,6 +130,35 @@ enum ProfilMuse {
         for mutu: CGFloat in [0.82, 0.65, 0.5] {
             if let jpeg = kecil.jpegData(compressionQuality: mutu),
                jpeg.count <= 140_000 {
+                return jpeg
+            }
+        }
+        return nil
+    }
+
+    /// Kecilkan foto manual pilihan pengguna (galeri/file) jadi
+    /// JPEG persegi maks 512px, potong tengah: foto HP belasan MB
+    /// tidak membebani cache per akun. Bukan gambar / kegedean
+    /// tidak masuk akal = nil jujur, pemanggil menampilkan alasan.
+    static func kecilkanFotoManual(_ data: Data) -> Data? {
+        guard data.count <= 40_000_000,
+              let img = UIImage(data: data),
+              img.size.width > 0, img.size.height > 0 else { return nil }
+        let sisi = min(512, min(img.size.width, img.size.height))
+        let ukuran = CGSize(width: sisi, height: sisi)
+        let skala = max(sisi / img.size.width, sisi / img.size.height)
+        let gambarUkuran = CGSize(width: img.size.width * skala,
+                                  height: img.size.height * skala)
+        let asal = CGPoint(x: (sisi - gambarUkuran.width) / 2,
+                           y: (sisi - gambarUkuran.height) / 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let kecil = UIGraphicsImageRenderer(size: ukuran, format: format).image { _ in
+            img.draw(in: CGRect(origin: asal, size: gambarUkuran))
+        }
+        for mutu: CGFloat in [0.85, 0.7, 0.55, 0.4] {
+            if let jpeg = kecil.jpegData(compressionQuality: mutu),
+               jpeg.count <= 300_000 {
                 return jpeg
             }
         }

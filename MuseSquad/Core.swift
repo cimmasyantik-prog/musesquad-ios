@@ -423,6 +423,36 @@ final class AppStore: ObservableObject {
     func sublabelProfil(_ a: Akun) -> String? {
         ProfilMuse.sublabel(namaManual: a.nama, profil: profilCache[a.id])
     }
+    /// Foto manual akun ini (v1.0.26), utama di atas foto profil
+    /// Muse otomatis di AvatarAkun; nil = belum pernah ditambah /
+    /// sudah dihapus pengguna.
+    func fotoManual(_ a: Akun) -> Data? { profilCache[a.id]?.fotoManualData }
+    /// Simpan/ganti foto manual (sudah dikecilkan pemanggil lewat
+    /// ProfilMuse.kecilkanFotoManual) permanen per akun. Profil
+    /// otomatis yang sudah terbaca tidak ikut terhapus.
+    func aturFotoManual(_ a: Akun, dataKecil: Data) {
+        guard akunList.contains(where: { $0.id == a.id }) else { return }
+        var baru = profilCache[a.id] ?? ProfilAkun()
+        baru.fotoManualData = dataKecil
+        baru.fotoManualDiperbarui = Date()
+        profilCache[a.id] = baru
+        simpanProfil()
+    }
+    /// Hapus foto manual: tampilan kembali ke foto profil Muse
+    /// otomatis, atau huruf awal bila belum terbaca. Cache profil
+    /// otomatisnya sendiri tetap disimpan.
+    func hapusFotoManual(_ a: Akun) {
+        guard var baru = profilCache[a.id],
+              baru.fotoManualData != nil else { return }
+        baru.fotoManualData = nil
+        baru.fotoManualDiperbarui = nil
+        if baru.kosong {
+            profilCache.removeValue(forKey: a.id)
+        } else {
+            profilCache[a.id] = baru
+        }
+        simpanProfil()
+    }
     /// Gabung hasil baca profil segar ke cache akun itu: yang baru
     /// kosong tidak menghapus yang lama (halaman belum selesai
     /// dimuat bukan bukti profil hilang). Akun yang sudah tidak ada

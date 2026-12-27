@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 import LocalAuthentication
+import PhotosUI
 
 struct LatarElegan: View {
     @EnvironmentObject var store: AppStore
@@ -25,33 +26,59 @@ struct Kartu<Isi: View>: View {
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }
 }
-/// Avatar akun (v1.0.24): foto profil asli Muse akun itu dari
-/// cache per akun bila sudah terbaca; belum terbaca / gagal muat
-/// = huruf awal nama manual seperti sebelumnya, tidak dikarang.
-/// Nama manual tetap label utama di semua tempat pemakaian.
+/// Avatar akun: foto MANUAL pilihan pengguna (v1.0.26, lembar
+/// Edit Akun) paling utama; di bawahnya foto profil asli Muse
+/// akun itu dari cache per akun (v1.0.24) bila sudah terbaca;
+/// belum ada keduanya / gagal muat = huruf awal nama manual,
+/// tidak dikarang. Dipakai daftar akun, dropdown Ganti Sesi,
+/// pill header sesi, avatar Talk, dan daftar Cek Token, jadi
+/// foto manual langsung tampil di semuanya. Nama manual tetap
+/// label utama di semua tempat pemakaian.
 struct AvatarAkun: View {
     @EnvironmentObject var store: AppStore
     let nama: String
     var akun: Akun?
     var ukuran: CGFloat = 44
+    /// Pratinjau lembar Edit Akun: foto pilihan yang belum
+    /// disimpan mengalahkan semuanya; abaikanFotoManual untuk
+    /// pratinjau sesudah "Hapus Foto Manual" dipilih.
+    var fotoOverride: Data?
+    var abaikanFotoManual = false
     init(nama: String, ukuran: CGFloat = 44) {
         self.nama = nama; self.akun = nil; self.ukuran = ukuran
     }
-    init(akun: Akun, ukuran: CGFloat = 44) {
+    init(akun: Akun, ukuran: CGFloat = 44,
+         fotoOverride: Data? = nil, abaikanFotoManual: Bool = false) {
         self.nama = akun.nama; self.akun = akun; self.ukuran = ukuran
+        self.fotoOverride = fotoOverride
+        self.abaikanFotoManual = abaikanFotoManual
     }
     private static let cacheGambar = NSCache<NSString, UIImage>()
     private var gambarProfil: UIImage? {
-        guard let akun = akun, let profil = store.profil(akun),
-              let data = profil.fotoData else { return nil }
-        let kunci = "\(akun.id.uuidString)-\(profil.diperbarui.timeIntervalSince1970)-\(data.count)" as NSString
+        let data: Data?
+        if let fotoOverride = fotoOverride {
+            data = fotoOverride
+        } else if let akun = akun, !abaikanFotoManual,
+                  let manual = store.fotoManual(akun) {
+            data = manual
+        } else if let akun = akun {
+            data = store.profil(akun)?.fotoData
+        } else {
+            data = nil
+        }
+        guard let data = data else { return nil }
+        let kunci = "\(akun?.id.uuidString ?? nama)-\(data.count)-\(data.hashValue)" as NSString
         if let ada = Self.cacheGambar.object(forKey: kunci) { return ada }
         guard let gambar = UIImage(data: data) else { return nil }
         Self.cacheGambar.setObject(gambar, forKey: kunci)
         return gambar
     }
     private var urlProfil: URL? {
-        guard gambarProfil == nil, let akun = akun,
+        // URL cadangan hanya bila tidak ada foto manual/pratinjau
+        // dan byte foto otomatis pun tidak ada.
+        guard gambarProfil == nil, fotoOverride == nil,
+              abaikanFotoManual || akun.flatMap({ store.fotoManual($0) }) == nil,
+              let akun = akun,
               let profil = store.profil(akun),
               ProfilMuse.urlFotoLayak(profil.fotoUrl) else { return nil }
         return URL(string: profil.fotoUrl)
@@ -150,7 +177,7 @@ struct AkunView: View {
                                 }
                                 .contextMenu {
                                     Button { mulaiEdit(akun) } label: {
-                                        Label("Edit Nama", systemImage: "pencil")
+                                        Label("Edit Akun (nama + foto)", systemImage: "pencil")
                                     }
                                     Button(role: .destructive) { store.hapus(akun) } label: { Label("Hapus akun", systemImage: "trash") }
                                 }
@@ -171,7 +198,7 @@ struct AkunView: View {
                                     .frame(width: 50)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Edit nama akun \(akun.nama)")
+                                .accessibilityLabel("Edit akun \(akun.nama), nama dan foto")
                             }
                         }
                     }.padding()
@@ -212,9 +239,15 @@ struct AkunView: View {
     }
 }
 
-/// Lembar Edit Nama Akun (v1.0.23), dipakai daftar akun + dropdown
-/// ganti sesi. Ditolak (kosong/cadangan/sama akun lain): lembar
-/// tetap terbuka + alasan tampil, bukan hilang diam-diam.
+/// Lembar Edit Akun (v1.0.23 nama, v1.0.26 foto manual), dipakai
+/// daftar akun (pensil Edit + tekan lama kartu) + dropdown
+/// Ganti Sesi (pensil). Nama ditolak (kosong/cadangan/sama akun
+/// lain): lembar tetap terbuka + alasan tampil, bukan hilang
+/// diam-diam, dan foto pilihan pun belum diterapkan. Foto
+/// manual: pilih dari galeri atau file, ganti, atau hapus
+/// kembali ke foto Profil Muse otomatis / huruf awal; baru
+/// tersimpan permanen per akun saat Simpan ditekan, Batal =
+/// tidak ada yang berubah.
 struct LembarEditNamaAkun: View {
     @EnvironmentObject var store: AppStore
     let akun: Akun
@@ -222,20 +255,94 @@ struct LembarEditNamaAkun: View {
     @State private var namaEdit: String
     @State private var emailEdit: String
     @State private var galatEdit = ""
+    /// Foto manual pilihan baru (sudah dikecilkan), belum disimpan.
+    @State private var fotoPilihan: Data?
+    /// Pengguna memilih menghapus foto manual yang tersimpan.
+    @State private var hapusFotoDipilih = false
+    @State private var itemGaleri: PhotosPickerItem?
+    @State private var galeriTerbuka = false
+    @State private var fileTerbuka = false
+    @State private var memuatFoto = false
     init(akun: Akun, selesai: @escaping (Akun?) -> Void) {
         self.akun = akun; self.selesai = selesai
         _namaEdit = State(initialValue: akun.nama)
         _emailEdit = State(initialValue: akun.email)
     }
+    private var adaFotoManualTersimpan: Bool {
+        store.fotoManual(akun) != nil
+    }
+    private var adaFotoManualTampil: Bool {
+        fotoPilihan != nil
+            || (adaFotoManualTersimpan && !hapusFotoDipilih)
+    }
+    private func terimaFoto(_ data: Data?) {
+        memuatFoto = false
+        guard let data = data,
+              let kecil = ProfilMuse.kecilkanFotoManual(data) else {
+            galatEdit = "Foto itu tidak terbaca sebagai gambar — pilih foto lain"
+            return
+        }
+        fotoPilihan = kecil
+        hapusFotoDipilih = false
+        galatEdit = ""
+    }
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Edit Nama Akun").font(.title3.bold()).foregroundColor(.white)
-            Text("Nama baru tersimpan permanen dan langsung dipakai di daftar akun, sesi, label Talk, dan @nama di Talk (mis. @NamaBaru).")
+            Text("Edit Akun").font(.title3.bold()).foregroundColor(.white)
+            Text("Nama + foto tersimpan permanen dan langsung dipakai di daftar akun, dropdown Ganti Sesi, header sesi, avatar Talk, dan Cek Token. Nama baru juga jadi @nama di Talk (mis. @NamaBaru).")
                 .font(.subheadline).foregroundColor(.white.opacity(0.65))
+            // Foto akun: pratinjau besar + tambah/ganti dari
+            // galeri atau file + hapus foto manual. Foto manual
+            // utama di atas foto Profil Muse otomatis.
+            HStack(alignment: .center, spacing: 14) {
+                AvatarAkun(akun: akun, ukuran: 72,
+                           fotoOverride: fotoPilihan,
+                           abaikanFotoManual: hapusFotoDipilih)
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        galeriTerbuka = true
+                    } label: {
+                        Label(adaFotoManualTampil ? "Ganti Foto" : "Tambah Foto",
+                              systemImage: "photo.on.rectangle")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .disabled(memuatFoto)
+                    Button {
+                        fileTerbuka = true
+                    } label: {
+                        Label("Pilih dari File", systemImage: "folder")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .disabled(memuatFoto)
+                    if adaFotoManualTampil {
+                        Button(role: .destructive) {
+                            fotoPilihan = nil
+                            hapusFotoDipilih = adaFotoManualTersimpan
+                            galatEdit = ""
+                        } label: {
+                            Label("Hapus Foto Manual", systemImage: "trash")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    if memuatFoto {
+                        HStack(spacing: 6) {
+                            ProgressView().tint(.white)
+                            Text("Memuat foto…").font(.caption)
+                                .foregroundColor(.white.opacity(0.65))
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            Text(adaFotoManualTampil
+                 ? "Foto manual ini yang tampil, mengalahkan foto Profil Muse otomatis. Hapus foto manual untuk kembali ke foto Profil Muse / huruf awal."
+                 : "Belum ada foto manual — yang tampil foto Profil Muse otomatis bila sudah terbaca, kalau belum huruf awal nama. Tambahkan foto sendiri bila profil otomatis tidak terbaca.")
+                .font(.caption).foregroundColor(.white.opacity(0.65))
             // Profil asli Muse akun ini (v1.0.24): nama manual di
             // atas tetap utama; profil Muse hanya sublabel bila beda.
             HStack(spacing: 10) {
-                AvatarAkun(akun: akun, ukuran: 36)
+                AvatarAkun(akun: akun, ukuran: 36, abaikanFotoManual: true)
                 if let profil = store.profil(akun), !profil.nama.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Profil Muse: \(profil.nama)")
@@ -245,7 +352,7 @@ struct LembarEditNamaAkun: View {
                             .font(.caption).foregroundColor(.white.opacity(0.6))
                     }
                 } else {
-                    Text("Profil Muse belum terbaca — buka sesi akun ini sekali untuk menyegarkan foto + nama profilnya.")
+                    Text("Profil Muse belum terbaca — buka sesi akun ini sekali untuk menyegarkan foto + nama profilnya, atau tambahkan foto manual di atas.")
                         .font(.caption).foregroundColor(.white.opacity(0.65))
                 }
                 Spacer(minLength: 4)
@@ -275,6 +382,11 @@ struct LembarEditNamaAkun: View {
                     if let galat = store.gantiNama(akun, namaEdit, email: emailEdit) {
                         galatEdit = galat
                     } else {
+                        if let fotoPilihan = fotoPilihan {
+                            store.aturFotoManual(akun, dataKecil: fotoPilihan)
+                        } else if hapusFotoDipilih {
+                            store.hapusFotoManual(akun)
+                        }
                         selesai(store.akunList.first(where: { $0.id == akun.id }))
                     }
                 }
@@ -284,11 +396,37 @@ struct LembarEditNamaAkun: View {
                 .foregroundColor(.white)
                 .font(.headline)
             }
-            Spacer()
         }
         .padding(20)
+        }
         .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .photosPicker(isPresented: $galeriTerbuka,
+                      selection: $itemGaleri, matching: .images)
+        .onChange(of: itemGaleri) { item in
+            guard let item = item else { return }
+            memuatFoto = true
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                await MainActor.run {
+                    terimaFoto(data ?? nil)
+                    itemGaleri = nil
+                }
+            }
+        }
+        .fileImporter(isPresented: $fileTerbuka,
+                      allowedContentTypes: [.image]) { hasil in
+            switch hasil {
+            case .success(let url):
+                memuatFoto = true
+                let akses = url.startAccessingSecurityScopedResource()
+                let data = try? Data(contentsOf: url)
+                if akses { url.stopAccessingSecurityScopedResource() }
+                terimaFoto(data)
+            case .failure:
+                galatEdit = "File foto tidak bisa dibuka — coba file lain"
+            }
+        }
     }
 }
 
@@ -575,7 +713,7 @@ struct SesiAkunView: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Edit nama akun \(akun.nama)")
+                        .accessibilityLabel("Edit akun \(akun.nama), nama dan foto")
                         .padding(.trailing, 8)
                       }
                     }
