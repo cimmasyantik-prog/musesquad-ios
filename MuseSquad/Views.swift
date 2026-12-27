@@ -59,6 +59,11 @@ struct AkunView: View {
     @State private var namaBaru = ""
     @State private var emailBaru = ""
     @State private var jalur: [UUID] = []
+    /// Edit nama akun (v1.0.23): tombol pensil terlihat di tiap
+    /// kartu + tekan lama kartu. Dulu nama akun tidak bisa diubah
+    /// sama sekali di iOS (fungsi gantiNama ada, tombolnya tidak).
+    @State private var akunDiedit: Akun?
+    func mulaiEdit(_ akun: Akun) { akunDiedit = akun }
     var body: some View {
         NavigationStack(path: $jalur) {
             ZStack {
@@ -77,25 +82,48 @@ struct AkunView: View {
                             }
                         }
                         ForEach(store.akunList) { akun in
-                            NavigationLink(value: akun.id) {
-                                Kartu {
-                                    HStack(spacing: 14) {
-                                        AvatarAkun(nama: akun.nama)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(akun.nama).font(.headline).foregroundColor(.white)
-                                            Text(akun.email.isEmpty ? "Ketuk untuk buka sesi" : akun.email)
-                                                .font(.caption).foregroundColor(.white.opacity(0.6))
-                                            if !akun.tokenInfo.isEmpty {
-                                                Text(akun.tokenInfo).font(.caption2).foregroundColor(.green).lineLimit(2)
+                            HStack(spacing: 8) {
+                                NavigationLink(value: akun.id) {
+                                    Kartu {
+                                        HStack(spacing: 14) {
+                                            AvatarAkun(nama: akun.nama)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(akun.nama).font(.headline).foregroundColor(.white)
+                                                Text(akun.email.isEmpty ? "Ketuk untuk buka sesi" : akun.email)
+                                                    .font(.caption).foregroundColor(.white.opacity(0.6))
+                                                if !akun.tokenInfo.isEmpty {
+                                                    Text(akun.tokenInfo).font(.caption2).foregroundColor(.green).lineLimit(2)
+                                                }
                                             }
+                                            Spacer()
+                                            Image(systemName: "chevron.right").foregroundColor(.white.opacity(0.4))
                                         }
-                                        Spacer()
-                                        Image(systemName: "chevron.right").foregroundColor(.white.opacity(0.4))
                                     }
                                 }
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) { store.hapus(akun) } label: { Label("Hapus akun", systemImage: "trash") }
+                                .contextMenu {
+                                    Button { mulaiEdit(akun) } label: {
+                                        Label("Edit Nama", systemImage: "pencil")
+                                    }
+                                    Button(role: .destructive) { store.hapus(akun) } label: { Label("Hapus akun", systemImage: "trash") }
+                                }
+                                // Tombol Edit Nama yang terlihat (bukan
+                                // hanya tekan lama): ketuk pensil =
+                                // edit nama akun ini, tidak membuka sesi.
+                                Button { mulaiEdit(akun) } label: {
+                                    VStack(spacing: 3) {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .frame(width: 42, height: 42)
+                                            .background(Color.white.opacity(0.09))
+                                            .clipShape(Circle())
+                                        Text("Edit").font(.caption2)
+                                            .foregroundColor(.white.opacity(0.65))
+                                    }
+                                    .frame(width: 50)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Edit nama akun \(akun.nama)")
                             }
                         }
                     }.padding()
@@ -129,7 +157,72 @@ struct AkunView: View {
                     }
                 }
             }
+            .sheet(item: $akunDiedit) { akun in
+                LembarEditNamaAkun(akun: akun) { _ in akunDiedit = nil }
+            }
         }
+    }
+}
+
+/// Lembar Edit Nama Akun (v1.0.23), dipakai daftar akun + dropdown
+/// ganti sesi. Ditolak (kosong/cadangan/sama akun lain): lembar
+/// tetap terbuka + alasan tampil, bukan hilang diam-diam.
+struct LembarEditNamaAkun: View {
+    @EnvironmentObject var store: AppStore
+    let akun: Akun
+    let selesai: (Akun?) -> Void
+    @State private var namaEdit: String
+    @State private var emailEdit: String
+    @State private var galatEdit = ""
+    init(akun: Akun, selesai: @escaping (Akun?) -> Void) {
+        self.akun = akun; self.selesai = selesai
+        _namaEdit = State(initialValue: akun.nama)
+        _emailEdit = State(initialValue: akun.email)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Edit Nama Akun").font(.title3.bold()).foregroundColor(.white)
+            Text("Nama baru tersimpan permanen dan langsung dipakai di daftar akun, sesi, label Talk, dan @nama di Talk (mis. @NamaBaru).")
+                .font(.subheadline).foregroundColor(.white.opacity(0.65))
+            TextField("Nama akun", text: $namaEdit)
+                .padding(12).background(Color.white.opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .foregroundColor(.white)
+                .autocorrectionDisabled()
+            TextField("Email (opsional, hanya label)", text: $emailEdit)
+                .padding(12).background(Color.white.opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .foregroundColor(.white)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .keyboardType(.emailAddress)
+            if !galatEdit.isEmpty {
+                Text(galatEdit).font(.footnote).foregroundColor(.red)
+            }
+            HStack(spacing: 12) {
+                Button("Batal") { selesai(nil) }
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(Color.white.opacity(0.09))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .foregroundColor(.white)
+                Button("Simpan") {
+                    if let galat = store.gantiNama(akun, namaEdit, email: emailEdit) {
+                        galatEdit = galat
+                    } else {
+                        selesai(store.akunList.first(where: { $0.id == akun.id }))
+                    }
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                .background(store.tema.gradien)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .foregroundColor(.white)
+                .font(.headline)
+            }
+            Spacer()
+        }
+        .padding(20)
+        .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
+        .presentationDetents([.medium])
     }
 }
 
@@ -208,6 +301,7 @@ struct SesiAkunView: View {
     @State private var tambah = false
     @State private var namaBaru = ""
     @State private var emailBaru = ""
+    @State private var akunDiedit: Akun?
     init(akunAwal: Akun) {
         _akunAktif = State(initialValue: akunAwal)
         _dibukaIds = State(initialValue: [akunAwal.id])
@@ -330,6 +424,16 @@ struct SesiAkunView: View {
                 }
             }
         }
+        .sheet(item: $akunDiedit) { akun in
+            LembarEditNamaAkun(akun: akun) { segar in
+                // Header pill sesi aktif ikut nama baru.
+                if let segar = segar, segar.id == akunAktif.id {
+                    akunAktif = segar
+                    _ = SesiWeb.untuk(segar)
+                }
+                akunDiedit = nil
+            }
+        }
     }
     func warnaStatus(_ s: String) -> Color {
         switch s {
@@ -349,6 +453,7 @@ struct SesiAkunView: View {
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(store.akunList) { akun in
+                      HStack(spacing: 2) {
                         Button {
                             withAnimation { dropdownTerbuka = false }
                             if akun.id != akunAktif.id {
@@ -377,6 +482,22 @@ struct SesiAkunView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
+                        // Edit nama langsung dari dropdown sesi.
+                        Button {
+                            withAnimation { dropdownTerbuka = false }
+                            akunDiedit = akun
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.85))
+                                .frame(width: 36, height: 36)
+                                .background(Color.white.opacity(0.08))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit nama akun \(akun.nama)")
+                        .padding(.trailing, 8)
+                      }
                     }
                 }
             }

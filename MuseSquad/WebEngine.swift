@@ -573,7 +573,10 @@ func buatWebView(akun: Akun, handlerUnduhan: WKScriptMessageHandler? = nil) -> W
 }
 
 final class SesiWeb: ObservableObject {
-    let akun: Akun
+    /// Snapshot akun sesi ini; diperbarui di untuk(_:) supaya sesudah
+    /// Edit Nama (v1.0.23) notifikasi/status sesi memakai nama baru,
+    /// bukan nama lama saat sesi pertama dibuat.
+    private(set) var akun: Akun
     /// Cache per akun: ganti sesi lewat dropdown tidak memuat ulang halaman
     /// (penting saat VPN lambat) dan cache gambar persisten per data store.
     /// WebView dipegang KUAT (v1.0.16): dulu weak + view dilepas dari
@@ -590,6 +593,7 @@ final class SesiWeb: ObservableObject {
     static func untuk(_ akun: Akun) -> SesiWeb {
         pasangPengamatRegion()
         if let ada = cache[akun.id] {
+            if ada.akun != akun { ada.akun = akun }
             urutanPakai.removeAll { $0 == akun.id }
             urutanPakai.append(akun.id)
             return ada

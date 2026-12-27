@@ -462,8 +462,58 @@ final class AppStore: ObservableObject {
         akunList.removeAll { $0.id == a.id }; simpan()
         WKWebsiteDataStore(forIdentifier: a.id).removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
     }
-    func gantiNama(_ a: Akun, _ nama: String) {
-        if let i = akunList.firstIndex(where: { $0.id == a.id }) { akunList[i].nama = nama; simpan() }
+    /// Nama akun dinormalkan: spasi/tab/baris berlebih jadi satu spasi.
+    static func normalNama(_ nama: String) -> String {
+        nama.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+    /// Ganti nama (+email label) akun, tersimpan permanen (v1.0.23:
+    /// tombol pensil Edit Nama + tekan lama kartu akun; dulu fungsi
+    /// ini ada tapi tidak ada tombolnya sama sekali). Mengembalikan
+    /// nil bila berhasil, atau pesan kesalahan bila ditolak (kosong /
+    /// nama cadangan Talk / sama dengan akun lain) — penolakan tidak
+    /// mengubah apa pun. Label Talk ikut nama baru: pengirim
+    /// gelembung lama akun ini (per akunId, atau gelembung lama tanpa
+    /// akunId yang pengirimnya nama lama dan tidak ambigu) ditulis
+    /// ulang, jadi gelembung + Coba lagi memakai nama baru; @nama di
+    /// Talk membaca akunList segar tiap kirim.
+    @discardableResult
+    func gantiNama(_ a: Akun, _ namaMentah: String, email: String? = nil) -> String? {
+        let nama = Self.normalNama(namaMentah)
+        if nama.isEmpty { return "Nama akun belum diisi" }
+        if nama.count > 60 { return "Nama akun terlalu panjang (maks 60 huruf)" }
+        let rapat = nama.replacingOccurrences(of: " ", with: "").lowercased()
+        if ["saya", "anda", "sistem", "semua", "all"].contains(rapat) {
+            return "Nama \"\(nama)\" dipakai Talk (@semua/Saya/Sistem), pilih nama lain"
+        }
+        guard let i = akunList.firstIndex(where: { $0.id == a.id }) else {
+            return "Akun sudah tidak ada"
+        }
+        if akunList.contains(where: { $0.id != a.id
+            && Self.normalNama($0.nama).lowercased() == nama.lowercased() }) {
+            return "Nama \"\(nama)\" sudah dipakai akun lain"
+        }
+        let namaLama = akunList[i].nama
+        akunList[i].nama = nama
+        if let email = email {
+            akunList[i].email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if namaLama != nama {
+            let lamaAmbigu = akunList.contains {
+                $0.id != a.id && $0.nama == namaLama
+            }
+            for j in pesan.indices where !pesan[j].dariSaya {
+                let milikSaya = pesan[j].akunId == a.id
+                    || (pesan[j].akunId == nil && !lamaAmbigu
+                        && pesan[j].pengirim == namaLama)
+                if milikSaya {
+                    pesan[j].pengirim = nama
+                    if pesan[j].akunId == nil { pesan[j].akunId = a.id }
+                }
+            }
+        }
+        simpan()
+        return nil
     }
     func tandaiDibuka(_ a: Akun) {
         if let i = akunList.firstIndex(where: { $0.id == a.id }) { akunList[i].terakhirDibuka = Date(); simpan() }
