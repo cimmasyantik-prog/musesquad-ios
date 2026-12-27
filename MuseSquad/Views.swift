@@ -25,12 +25,55 @@ struct Kartu<Isi: View>: View {
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }
 }
+/// Avatar akun (v1.0.24): foto profil asli Muse akun itu dari
+/// cache per akun bila sudah terbaca; belum terbaca / gagal muat
+/// = huruf awal nama manual seperti sebelumnya, tidak dikarang.
+/// Nama manual tetap label utama di semua tempat pemakaian.
 struct AvatarAkun: View {
     @EnvironmentObject var store: AppStore
-    let nama: String; var ukuran: CGFloat = 44
+    let nama: String
+    var akun: Akun?
+    var ukuran: CGFloat = 44
+    init(nama: String, ukuran: CGFloat = 44) {
+        self.nama = nama; self.akun = nil; self.ukuran = ukuran
+    }
+    init(akun: Akun, ukuran: CGFloat = 44) {
+        self.nama = akun.nama; self.akun = akun; self.ukuran = ukuran
+    }
+    private static let cacheGambar = NSCache<NSString, UIImage>()
+    private var gambarProfil: UIImage? {
+        guard let akun = akun, let profil = store.profil(akun),
+              let data = profil.fotoData else { return nil }
+        let kunci = "\(akun.id.uuidString)-\(profil.diperbarui.timeIntervalSince1970)-\(data.count)" as NSString
+        if let ada = Self.cacheGambar.object(forKey: kunci) { return ada }
+        guard let gambar = UIImage(data: data) else { return nil }
+        Self.cacheGambar.setObject(gambar, forKey: kunci)
+        return gambar
+    }
+    private var urlProfil: URL? {
+        guard gambarProfil == nil, let akun = akun,
+              let profil = store.profil(akun),
+              ProfilMuse.urlFotoLayak(profil.fotoUrl) else { return nil }
+        return URL(string: profil.fotoUrl)
+    }
     var body: some View {
-        Circle().fill(store.tema.gradien).frame(width: ukuran, height: ukuran)
-            .overlay(Text(String(nama.prefix(1)).uppercased()).font(.system(size: ukuran * 0.42, weight: .bold)).foregroundColor(.white))
+        ZStack {
+            Circle().fill(store.tema.gradien)
+            Text(String(nama.prefix(1)).uppercased())
+                .font(.system(size: ukuran * 0.42, weight: .bold))
+                .foregroundColor(.white)
+            if let gambar = gambarProfil {
+                Image(uiImage: gambar).resizable().scaledToFill()
+            } else if let url = urlProfil {
+                AsyncImage(url: url) { fase in
+                    if let gambar = fase.image {
+                        gambar.resizable().scaledToFill()
+                    }
+                }
+            }
+        }
+        .frame(width: ukuran, height: ukuran)
+        .clipShape(Circle())
     }
 }
 struct StripRegion: View {
@@ -86,9 +129,14 @@ struct AkunView: View {
                                 NavigationLink(value: akun.id) {
                                     Kartu {
                                         HStack(spacing: 14) {
-                                            AvatarAkun(nama: akun.nama)
+                                            AvatarAkun(akun: akun)
                                             VStack(alignment: .leading, spacing: 3) {
                                                 Text(akun.nama).font(.headline).foregroundColor(.white)
+                                                if let sub = store.sublabelProfil(akun) {
+                                                    Text(sub).font(.caption)
+                                                        .foregroundColor(.white.opacity(0.75))
+                                                        .lineLimit(1)
+                                                }
                                                 Text(akun.email.isEmpty ? "Ketuk untuk buka sesi" : akun.email)
                                                     .font(.caption).foregroundColor(.white.opacity(0.6))
                                                 if !akun.tokenInfo.isEmpty {
@@ -184,6 +232,24 @@ struct LembarEditNamaAkun: View {
             Text("Edit Nama Akun").font(.title3.bold()).foregroundColor(.white)
             Text("Nama baru tersimpan permanen dan langsung dipakai di daftar akun, sesi, label Talk, dan @nama di Talk (mis. @NamaBaru).")
                 .font(.subheadline).foregroundColor(.white.opacity(0.65))
+            // Profil asli Muse akun ini (v1.0.24): nama manual di
+            // atas tetap utama; profil Muse hanya sublabel bila beda.
+            HStack(spacing: 10) {
+                AvatarAkun(akun: akun, ukuran: 36)
+                if let profil = store.profil(akun), !profil.nama.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Profil Muse: \(profil.nama)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white).lineLimit(1)
+                        Text("Terbaca dari sesi akun ini · \(profil.diperbarui.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption).foregroundColor(.white.opacity(0.6))
+                    }
+                } else {
+                    Text("Profil Muse belum terbaca — buka sesi akun ini sekali untuk menyegarkan foto + nama profilnya.")
+                        .font(.caption).foregroundColor(.white.opacity(0.65))
+                }
+                Spacer(minLength: 4)
+            }
             TextField("Nama akun", text: $namaEdit)
                 .padding(12).background(Color.white.opacity(0.09))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -230,6 +296,7 @@ struct LembarEditNamaAkun: View {
 /// titik status + label berubah mengikuti probe koneksi
 /// (Bekerja kuning, Menyambung ulang kuning, Terputus merah).
 struct PillAkunAktif: View {
+    @EnvironmentObject var store: AppStore
     let akun: Akun
     @ObservedObject var sesi: SesiWeb
     let dropdownTerbuka: Bool
@@ -238,6 +305,16 @@ struct PillAkunAktif: View {
     let ketuk: () -> Void
     var status: String {
         sesi.statusKoneksi.isEmpty ? statusCadangan : sesi.statusKoneksi
+    }
+    /// Subjudul pill: status + sublabel Profil Muse bila beda dari
+    /// nama manual (nama manual tetap judul pill).
+    var subjudulPill: String {
+        let dasar = sesi.statusKoneksi.isEmpty
+            ? "Sesi aktif" : sesi.statusKoneksi
+        if let sub = store.sublabelProfil(akun) {
+            return "\(dasar) · \(sub) · ketuk untuk ganti"
+        }
+        return "\(dasar) · ketuk untuk ganti"
     }
     var warna: Color {
         switch status {
@@ -253,7 +330,7 @@ struct PillAkunAktif: View {
         Button(action: ketuk) {
             HStack(spacing: 9) {
                 ZStack(alignment: .bottomTrailing) {
-                    AvatarAkun(nama: akun.nama, ukuran: 34)
+                    AvatarAkun(akun: akun, ukuran: 34)
                     Circle().fill(warna)
                         .frame(width: 10, height: 10)
                         .overlay(Circle().stroke(
@@ -264,9 +341,7 @@ struct PillAkunAktif: View {
                     Text(akun.nama)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.white).lineLimit(1)
-                    Text(sesi.statusKoneksi.isEmpty
-                        ? "Sesi aktif · ketuk untuk ganti"
-                        : "\(sesi.statusKoneksi) · ketuk untuk ganti")
+                    Text(subjudulPill)
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.65))
                         .lineLimit(1)
@@ -462,13 +537,18 @@ struct SesiAkunView: View {
                         } label: {
                             HStack(spacing: 11) {
                                 ZStack(alignment: .bottomTrailing) {
-                                    AvatarAkun(nama: akun.nama, ukuran: 38)
+                                    AvatarAkun(akun: akun, ukuran: 38)
                                     Circle().fill(warnaStatus(store.statusTampil(akun)))
                                         .frame(width: 10, height: 10)
                                         .overlay(Circle().stroke(Color(red: 0.10, green: 0.10, blue: 0.16), lineWidth: 2))
                                 }
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(akun.nama).font(.subheadline.weight(.semibold)).foregroundColor(.white).lineLimit(1)
+                                    if let sub = store.sublabelProfil(akun) {
+                                        Text(sub).font(.caption2)
+                                            .foregroundColor(.white.opacity(0.75))
+                                            .lineLimit(1)
+                                    }
                                     Text(akun.id == akunAktif.id ? "Aktif sekarang" : store.statusTampil(akun))
                                         .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(1)
                                 }
@@ -795,11 +875,26 @@ struct TalkView: View {
         }
     }
     @ViewBuilder func gelembung(_ p: PesanTalk) -> some View {
+        // Akun pemilik gelembung (per akunId, cadangan nama):
+        // avatar foto profil Muse + sublabelnya ikut akun itu,
+        // label utama tetap nama manual pengirim.
+        let akunPesan = store.akunList.first(where: { $0.id == p.akunId })
+            ?? store.akunList.first(where: { $0.nama == p.pengirim })
         HStack(alignment: .top, spacing: 8) {
             if p.dariSaya { Spacer(minLength: 40) }
-            if !p.dariSaya { AvatarAkun(nama: p.pengirim, ukuran: 34) }
+            if !p.dariSaya {
+                if let akunPesan = akunPesan {
+                    AvatarAkun(akun: akunPesan, ukuran: 34)
+                } else {
+                    AvatarAkun(nama: p.pengirim, ukuran: 34)
+                }
+            }
             VStack(alignment: p.dariSaya ? .trailing : .leading, spacing: 4) {
                 Text("\(p.pengirim) · \(p.status)").font(.caption2).foregroundColor(.white.opacity(0.55))
+                if !p.dariSaya, let akunPesan = akunPesan,
+                   let sub = store.sublabelProfil(akunPesan) {
+                    Text(sub).font(.caption2).foregroundColor(.white.opacity(0.75))
+                }
                 Text(p.teks).foregroundColor(.white).padding(12)
                     .background(p.dariSaya ? AnyShapeStyle(store.tema.gradien) : AnyShapeStyle(Color.white.opacity(0.09)))
                     .clipShape(RoundedRectangle(cornerRadius: 18))

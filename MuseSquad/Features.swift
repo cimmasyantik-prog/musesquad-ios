@@ -135,9 +135,14 @@ struct LainnyaView: View {
                             Text("Cek Token").font(.headline).foregroundColor(.white)
                             ForEach(store.akunList) { akun in
                                 HStack {
-                                    AvatarAkun(nama: akun.nama, ukuran: 32)
+                                    AvatarAkun(akun: akun, ukuran: 32)
                                     VStack(alignment: .leading) {
                                         Text(akun.nama).foregroundColor(.white).font(.subheadline.bold())
+                                        if let sub = store.sublabelProfil(akun) {
+                                            Text(sub).font(.caption2)
+                                                .foregroundColor(.white.opacity(0.75))
+                                                .lineLimit(1)
+                                        }
                                         Text(akun.tokenInfo.isEmpty ? "Belum dicek" : akun.tokenInfo)
                                             .font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(2)
                                     }

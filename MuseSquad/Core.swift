@@ -412,6 +412,54 @@ final class AppStore: ObservableObject {
     @Published var terkunci: Bool = false
     /// Status sesi per akun untuk dropdown: menjawab / terhubung / sesi habis / gagal.
     @Published var statusSesi: [UUID: String] = [:]
+    /// Cache profil asli Muse per akun (v1.0.24), kunci = id akun:
+    /// foto + nama profil dari sesi akun itu sendiri, tidak pernah
+    /// dicampur antar akun. Terpisah dari ms.akun supaya foto tidak
+    /// ikut ter-encode tiap simpan riwayat Talk.
+    @Published var profilCache: [UUID: ProfilAkun] = [:]
+    func profil(_ a: Akun) -> ProfilAkun? { profilCache[a.id] }
+    /// "Profil Muse: …" bila nama profil terbaca dan beda dari
+    /// nama edit manual (yang tetap utama); selain itu nil.
+    func sublabelProfil(_ a: Akun) -> String? {
+        ProfilMuse.sublabel(namaManual: a.nama, profil: profilCache[a.id])
+    }
+    /// Gabung hasil baca profil segar ke cache akun itu: yang baru
+    /// kosong tidak menghapus yang lama (halaman belum selesai
+    /// dimuat bukan bukti profil hilang). Akun yang sudah tidak ada
+    /// ditolak. Hanya berubah = hanya itu yang disimpan.
+    func perbaruiProfil(akunId: UUID, nama: String, sumber: String,
+                        fotoData: Data?, fotoUrl: String) {
+        guard akunList.contains(where: { $0.id == akunId }) else { return }
+        let namaBersih = ProfilMuse.bersihNama(nama, sumber: sumber)
+        let fotoKecil = fotoData.flatMap { ProfilMuse.kecilkanFoto($0) }
+        let urlLayak = ProfilMuse.urlFotoLayak(fotoUrl)
+            ? fotoUrl.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if namaBersih.isEmpty && fotoKecil == nil && urlLayak.isEmpty { return }
+        var baru = profilCache[akunId] ?? ProfilAkun()
+        var berubah = false
+        if !namaBersih.isEmpty && baru.nama != namaBersih {
+            baru.nama = namaBersih; berubah = true
+        }
+        if let fotoKecil = fotoKecil, baru.fotoData != fotoKecil {
+            baru.fotoData = fotoKecil; berubah = true
+        }
+        if !urlLayak.isEmpty && baru.fotoUrl != urlLayak {
+            baru.fotoUrl = urlLayak; berubah = true
+        }
+        guard berubah else { return }
+        baru.diperbarui = Date()
+        profilCache[akunId] = baru
+        simpanProfil()
+    }
+    private func simpanProfil() {
+        let salinan = Dictionary(uniqueKeysWithValues:
+            profilCache.map { ($0.key.uuidString, $0.value) })
+        Self.antreSimpan.async {
+            if let x = try? JSONEncoder().encode(salinan) {
+                UserDefaults.standard.set(x, forKey: "ms.profil")
+            }
+        }
+    }
     func setStatusSesi(_ a: Akun, _ s: String) { statusSesi[a.id] = s }
     func statusTampil(_ a: Akun) -> String {
         // Status probe halaman sesi hidup paling jujur; status
@@ -424,7 +472,22 @@ final class AppStore: ObservableObject {
         return a.terakhirDibuka != nil ? "Terakhir dibuka" : "Belum dibuka"
     }
     static let urlMuse = URL(string: "https://muse.ai")!
-    init() { muat(); terkunci = pinAktif }
+    init() {
+        muat(); terkunci = pinAktif
+        // Hasil baca profil dari webview sesi akun itu sendiri
+        // (koordinator WebEngine) masuk ke cache per akun di sini.
+        NotificationCenter.default.addObserver(
+            forName: ProfilMuse.namaTerbaca, object: nil, queue: .main) { [weak self] n in
+            guard let self = self,
+                  let akunId = n.userInfo?["akunId"] as? UUID else { return }
+            self.perbaruiProfil(
+                akunId: akunId,
+                nama: n.userInfo?["nama"] as? String ?? "",
+                sumber: n.userInfo?["sumber"] as? String ?? "",
+                fotoData: n.userInfo?["fotoData"] as? Data,
+                fotoUrl: n.userInfo?["fotoUrl"] as? String ?? "")
+        }
+    }
     private static let antreSimpan = DispatchQueue(label: "ms.simpan", qos: .utility)
     func simpan() {
         // Encode + tulis disk di latar (antre serial, urutan terjaga):
@@ -454,12 +517,23 @@ final class AppStore: ObservableObject {
         }
         if let t = d.string(forKey: "ms.tema"), let v = Tema(rawValue: t) { tema = v }
         pinAktif = d.bool(forKey: "ms.pinAktif")
+        if let x = d.data(forKey: "ms.profil"),
+           let v = try? JSONDecoder().decode([String: ProfilAkun].self, from: x) {
+            // Hanya cache akun yang masih ada; sisanya dibuang.
+            let ids = Set(akunList.map { $0.id })
+            profilCache = Dictionary(uniqueKeysWithValues: v.compactMap { k, p in
+                guard let id = UUID(uuidString: k), ids.contains(id),
+                      !p.kosong else { return nil }
+                return (id, p)
+            })
+        }
     }
     func tambah(nama: String, email: String = "") -> Akun {
         let a = Akun(nama: nama, email: email); akunList.append(a); simpan(); return a
     }
     func hapus(_ a: Akun) {
         akunList.removeAll { $0.id == a.id }; simpan()
+        if profilCache.removeValue(forKey: a.id) != nil { simpanProfil() }
         WKWebsiteDataStore(forIdentifier: a.id).removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
     }
     /// Nama akun dinormalkan: spasi/tab/baris berlebih jadi satu spasi.

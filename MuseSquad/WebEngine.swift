@@ -1106,9 +1106,111 @@ struct WebAkunView: UIViewRepresentable {
                 }
             }
             mulaiPingLatar()
+            // Sesi dibuka/dibangunkan: segarkan profil Muse akun
+            // ini dari halamannya sendiri (v1.0.24, throttle di
+            // jadwalBacaProfil supaya tidak membebani halaman).
+            jadwalBacaProfil(jeda: 3)
+        }
+        // MARK: - Profil Muse akun ini (v1.0.24)
+        // Dibaca HANYA dari webview sesi utama akun ini (bukan
+        // popup konektor/OAuth, bukan sesi akun lain), disimpan
+        // cache per akun lewat notifikasi ke AppStore. Percobaan
+        // dibatasi: belum lengkap paling cepat 45 detik sekali
+        // (laci sidebar HP yang baru dibuka tetap tertangkap lewat
+        // probe sehat/ping latar), sudah lengkap (nama+foto)
+        // disegarkan paling cepat 10 menit sekali.
+        private var terakhirCobaProfil: Date?
+        private var terakhirProfilLengkap: Date?
+        private var tokenProfil = 0
+        func jadwalBacaProfil(jeda: Double = 2.5, paksaCoba: Bool = false) {
+            if let lengkap = terakhirProfilLengkap,
+               Date().timeIntervalSince(lengkap) < 600 { return }
+            if !paksaCoba, let coba = terakhirCobaProfil,
+               Date().timeIntervalSince(coba) < 45 { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { [weak self] in
+                guard let self = self, let wv = self.sesi.webView,
+                      let url = wv.url,
+                      (url.host?.lowercased() ?? "").hasSuffix("muse.ai"),
+                      !url.path.lowercased().contains("login"),
+                      !url.path.lowercased().contains("auth") else { return }
+                if let lengkap = self.terakhirProfilLengkap,
+                   Date().timeIntervalSince(lengkap) < 600 { return }
+                if !paksaCoba, let coba = self.terakhirCobaProfil,
+                   Date().timeIntervalSince(coba) < 45 { return }
+                self.terakhirCobaProfil = Date()
+                self.tokenProfil += 1
+                let token = self.tokenProfil
+                let akunId = self.sesi.akun.id
+                wv.evaluateJavaScript(ProfilMuse.kodeBacaProfil) { [weak self] hasil, _ in
+                    guard let self = self, token == self.tokenProfil,
+                          let teks = hasil as? String, !teks.isEmpty,
+                          let data = teks.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    else { return }
+                    let nama = obj["nama"] as? String ?? ""
+                    let sumber = obj["sumber"] as? String ?? ""
+                    let fotoUrl = obj["foto"] as? String ?? ""
+                    let adaData = obj["data"] as? Bool ?? false
+                    if nama.isEmpty && fotoUrl.isEmpty && !adaData { return }
+                    if adaData {
+                        self.pollDataFotoProfil(token: token, akunId: akunId,
+                            nama: nama, sumber: sumber, fotoUrl: fotoUrl,
+                            jeda: [0.8, 2.0, 4.0])
+                    } else {
+                        self.kirimProfil(akunId: akunId, nama: nama,
+                            sumber: sumber, fotoData: nil, fotoUrl: fotoUrl)
+                    }
+                }
+            }
+        }
+        private func pollDataFotoProfil(token: Int, akunId: UUID,
+                                        nama: String, sumber: String,
+                                        fotoUrl: String, jeda: [Double]) {
+            guard let pertama = jeda.first else {
+                // Byte foto tidak terbaca di dalam sesi: URL https
+                // jadi cadangan, gagal muat = huruf awal.
+                kirimProfil(akunId: akunId, nama: nama, sumber: sumber,
+                            fotoData: nil, fotoUrl: fotoUrl)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + pertama) { [weak self] in
+                guard let self = self, token == self.tokenProfil,
+                      let wv = self.sesi.webView else { return }
+                wv.evaluateJavaScript(ProfilMuse.kodeDataFotoProfil) { [weak self] hasil, _ in
+                    guard let self = self, token == self.tokenProfil else { return }
+                    let teks = hasil as? String ?? ""
+                    if teks.hasPrefix("data:image/"),
+                       let koma = teks.firstIndex(of: ","),
+                       let data = Data(base64Encoded: String(teks[teks.index(after: koma)...])),
+                       !data.isEmpty {
+                        self.kirimProfil(akunId: akunId, nama: nama,
+                            sumber: sumber, fotoData: data, fotoUrl: fotoUrl)
+                    } else {
+                        self.pollDataFotoProfil(token: token, akunId: akunId,
+                            nama: nama, sumber: sumber, fotoUrl: fotoUrl,
+                            jeda: Array(jeda.dropFirst()))
+                    }
+                }
+            }
+        }
+        private func kirimProfil(akunId: UUID, nama: String, sumber: String,
+                                 fotoData: Data?, fotoUrl: String) {
+            let namaBersih = ProfilMuse.bersihNama(nama, sumber: sumber)
+            let adaFoto = fotoData != nil || ProfilMuse.urlFotoLayak(fotoUrl)
+            if namaBersih.isEmpty && !adaFoto { return }
+            if !namaBersih.isEmpty && adaFoto {
+                terakhirProfilLengkap = Date()
+            }
+            CatatUji.tulis("profil terbaca akun=\(sesi.akun.nama) nama=\(namaBersih.isEmpty ? "-" : namaBersih) foto=\(fotoData != nil ? "data" : (adaFoto ? "url" : "-"))")
+            var info: [String: Any] = ["akunId": akunId, "nama": nama,
+                                       "sumber": sumber, "fotoUrl": fotoUrl]
+            if let fotoData = fotoData { info["fotoData"] = fotoData }
+            NotificationCenter.default.post(
+                name: ProfilMuse.namaTerbaca, object: nil, userInfo: info)
         }
         private func tanganiProbe(_ probe: HasilProbe, percobaan: Int, alasan: String) {
             if probe.working {
+                jadwalBacaProfil(jeda: 1)
                 sesi.bekerja = true
                 rentetPutus = 0
                 // Halaman terbukti hidup/menjawab: kartu timeout
@@ -1133,6 +1235,7 @@ struct WebAkunView: UIViewRepresentable {
                 sesi.bekerja = false
                 sesi.gagalHalaman = nil; sesi.memuat = false
                 sesi.statusKoneksi = "Terhubung"
+                jadwalBacaProfil(jeda: 1)
                 sesi.pesanKoneksi = ""
                 if regionBasi, probe.amanDimuatUlang, !unggahanBerjalan,
                    let wv = sesi.webView {
@@ -1637,6 +1740,13 @@ struct WebAkunView: UIViewRepresentable {
                 // hidup (banner terputus basi dibangunkan).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                     self?.bangunkanSesi(alasan: "selesai-muat")
+                }
+                // Profil Muse akun ini disegarkan sesudah muatan
+                // selesai (SPA butuh waktu menggambar sidebar/
+                // avatar; percobaan berikut lewat probe sehat).
+                if (w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                    jadwalBacaProfil(jeda: 2.5, paksaCoba: true)
+                    jadwalBacaProfil(jeda: 8)
                 }
             }
         }
