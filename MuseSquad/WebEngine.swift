@@ -690,6 +690,11 @@ final class SesiWeb: ObservableObject {
     @Published var logNavigasi: [String] = []
     /// URL OAuth terakhir yang dicegat, untuk tombol Login aman.
     var urlOAuthTerakhir: URL?
+    /// URL muse.ai terakhir sesi ini (termasuk jalur chat SPA),
+    /// dicatat sebelum navigasi/popup keluar: tombol Kembali ke
+    /// Muse memuat ini bila riwayat webview tidak bisa kembali
+    /// (mis. redirect/replace menghapus entri Muse dari back list).
+    var urlMuseTerakhir: URL?
     var koordinator: WebAkunView.Koordinator?
     /// Kunci region yang skripnya sudah terpasang di webview ini.
     var regionDiterapkan: String?
@@ -804,6 +809,52 @@ struct WebAkunView: UIViewRepresentable {
             guard popupWebViews.contains(where: { $0 === w }) else { return }
             popupWebViews.removeAll { $0 === w }
             w.removeFromSuperview()
+            if popupWebViews.isEmpty { segarkanHostDariUtama() }
+        }
+        /// Host/tombol kembali mengikuti webview utama (dipakai
+        /// sesudah popup ditutup: host popup lama tidak boleh basi
+        /// menempel di atas halaman Muse).
+        func segarkanHostDariUtama() {
+            sesi.hostSaatIni = sesi.webView?.url?.host?.lowercased() ?? ""
+            sesi.bisaKembali = sesi.webView?.canGoBack ?? false
+        }
+        /// Tombol Kembali ke Muse (v1.0.25). Akar bug lama: tautan
+        /// luar (mis. Threads) terbuka sebagai popup webview anak
+        /// menutupi sesi, tetapi tombol memanggil goBack() di
+        /// webview UTAMA yang tertutup popup — tidak ada yang
+        /// bergerak di layar. Sekarang: popup ditutup semua (sesi
+        /// Muse di bawahnya utuh, tanpa muat ulang); tanpa popup,
+        /// lompat langsung ke entri muse.ai terakhir di riwayat;
+        /// riwayat tidak punya Muse (redirect/replace) = muat
+        /// URL Muse terakhir sesi ini.
+        func kembaliKeMuse() {
+            sesi.gagalHalaman = nil
+            if !popupWebViews.isEmpty {
+                for p in popupWebViews { p.stopLoading(); p.removeFromSuperview() }
+                popupWebViews.removeAll()
+                segarkanHostDariUtama()
+                catatNav("kembali-ke-muse popup ditutup")
+                // Webview utama ternyata juga di halaman luar:
+                // lanjutkan kembali dalam ketukan yang sama.
+                if !sesi.hostSaatIni.isEmpty, !sesi.hostSaatIni.hasSuffix("muse.ai") {
+                    kembaliKeMuse()
+                }
+                return
+            }
+            guard let w = sesi.webView else { return }
+            if (w.url?.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                segarkanHostDariUtama(); return
+            }
+            if let item = w.backForwardList.backList.last(where: {
+                ($0.url.host?.lowercased() ?? "").hasSuffix("muse.ai")
+            }) {
+                catatNav("kembali-ke-muse riwayat \(item.url.path)")
+                w.go(to: item)
+                return
+            }
+            let tujuan = sesi.urlMuseTerakhir ?? AppStore.urlMuse
+            catatNav("kembali-ke-muse muat \(tujuan.path)")
+            w.load(permintaanRegion(tujuan))
         }
         func catatNav(_ teks: String) {
             CatatUji.tulis(teks)
@@ -1587,6 +1638,17 @@ struct WebAkunView: UIViewRepresentable {
             if let u = a.request.url, a.targetFrame?.isMainFrame != false {
                 catatNav("aksi \(u.host ?? u.scheme ?? "?")\(u.path)")
             }
+            // Host teratas diperbarui sejak navigasi dimulai (bukan
+            // menunggu didFinish): popup tautan luar yang lambat
+            // dimuat tetap langsung menampilkan tombol Kembali ke
+            // Muse, dan navigasi pulang ke muse.ai langsung
+            // menyembunyikannya.
+            if a.targetFrame?.isMainFrame == true,
+               (popupWebViews.last ?? sesi.webView) === w,
+               let host = a.request.url?.host?.lowercased(), !host.isEmpty,
+               ["http", "https"].contains(a.request.url?.scheme?.lowercased() ?? "") {
+                sesi.hostSaatIni = host
+            }
             // about:blank di frame utama jangan menimpa sesi jadi putih:
             // popup connect ditangani webview anak di createWebView.
             if a.targetFrame?.isMainFrame == true, a.request.url?.absoluteString == "about:blank",
@@ -1613,6 +1675,17 @@ struct WebAkunView: UIViewRepresentable {
                     DispatchQueue.main.async { self.sesi.tautanLuar = u }
                 }
                 return
+            }
+            // Catat URL Muse sesi ini sebelum navigasi keluar di
+            // frame utama (w.url masih halaman Muse saat ini,
+            // termasuk jalur chat SPA): cadangan tombol Kembali
+            // ke Muse bila riwayat tidak bisa kembali.
+            if w === sesi.webView, a.targetFrame?.isMainFrame == true,
+               let kini = w.url, (kini.host?.lowercased() ?? "").hasSuffix("muse.ai"),
+               let tujuan = a.request.url,
+               !(tujuan.host?.lowercased() ?? "").hasSuffix("muse.ai"),
+               ["http", "https"].contains(tujuan.scheme?.lowercased() ?? "") {
+                sesi.urlMuseTerakhir = kini
             }
             // Catat URL konektor Muse asal sebelum redirect provider.
             if let url = a.request.url, (url.host?.lowercased() ?? "").hasSuffix("muse.ai"),
@@ -1696,12 +1769,23 @@ struct WebAkunView: UIViewRepresentable {
             }
         }
         func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
-            sesi.memuat = false; sesi.progresMuat = 1; sesi.bisaKembali = w.canGoBack
+            sesi.memuat = false; sesi.progresMuat = 1
+            // Host/tombol kembali hanya dari webview TERATAS:
+            // muatan selesai webview utama di bawah popup tidak
+            // boleh menyembunyikan tombol Kembali ke Muse.
+            let teratas = popupWebViews.last ?? sesi.webView
+            if w === teratas {
+                sesi.bisaKembali = w.canGoBack
+                sesi.hostSaatIni = w.url?.host?.lowercased() ?? ""
+            }
+            if w === sesi.webView, let u = w.url,
+               (u.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                sesi.urlMuseTerakhir = u
+            }
             // Halaman selesai dimuat = kartu timeout/putih lama basi,
             // sembunyikan (periksaIsiHalaman memasang lagi hanya bila
             // dua kali terbukti benar-benar kosong).
             if w === sesi.webView { sesi.gagalHalaman = nil }
-            sesi.hostSaatIni = w.url?.host?.lowercased() ?? ""
             let u = (w.url?.absoluteString ?? "").lowercased()
             sesi.sesiHabis = u.contains("login") || u.contains("sign-in") || u.contains("signin")
             // Redirect server bisa lolos dari cegatan navigasi: kalau
@@ -1774,6 +1858,9 @@ struct WebAkunView: UIViewRepresentable {
             // Sekarang popup = webview anak sungguhan, data store sama
             // dengan sesi akun ini, tampil sebagai overlay di atas sesi.
             let u = a.request.url
+            if let kini = w.url, (kini.host?.lowercased() ?? "").hasSuffix("muse.ai") {
+                sesi.urlMuseTerakhir = kini
+            }
             catatNav("popup \(u?.host ?? u?.scheme ?? "kosong")\(u?.path ?? "")")
             if let u, (u.host?.lowercased() ?? "").hasSuffix("muse.ai") { urlConnectTerakhir = u }
             // Popup OAuth langsung: tetap webview anak sesi ini (di bawah),
@@ -1797,6 +1884,7 @@ struct WebAkunView: UIViewRepresentable {
             catatNav("popup ditutup \(w.url?.host ?? "?")\(w.url?.path ?? "")")
             popupWebViews.removeAll { $0 === w }
             w.removeFromSuperview()
+            if popupWebViews.isEmpty { segarkanHostDariUtama() }
             sesi.webView?.reload()
             for jeda in [2.0, 5.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + jeda) { [weak self] in self?.sesi.webView?.reload() }

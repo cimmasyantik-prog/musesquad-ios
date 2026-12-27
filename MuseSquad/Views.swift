@@ -743,7 +743,8 @@ struct SesiIsiView: View {
                         .buttonStyle(.bordered)
                         Button("Kembali ke Muse") {
                             sesi.gagalHalaman = nil
-                            sesi.webView?.load(permintaanRegion(AppStore.urlMuse))
+                            if let k = sesi.koordinator { k.kembaliKeMuse() }
+                            else { sesi.webView?.load(permintaanRegion(sesi.urlMuseTerakhir ?? AppStore.urlMuse)) }
                         }
                         .buttonStyle(.bordered)
                         // Tutup kartu tanpa muat ulang: halaman di
@@ -763,19 +764,32 @@ struct SesiIsiView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            // Sesudah menghubungkan Gmail/Kalender/OAuth di webview yang
-            // sama, tombol ini mengembalikan ke halaman Muse sebelumnya.
-            if aktif && sesi.bisaKembali && !sesi.hostSaatIni.isEmpty && !sesi.hostSaatIni.hasSuffix("muse.ai") {
-                Button { sesi.webView?.goBack() } label: {
+            // Halaman luar (tautan Threads, OAuth, dsb.) di webview
+            // utama ATAU popup anak: tombol ini benar-benar kembali
+            // ke sesi Muse (tutup popup / lompat riwayat / muat URL
+            // Muse terakhir). Tampil selama host bukan muse.ai,
+            // TIDAK bergantung riwayat bisa-kembali — popup tanpa
+            // riwayat dulu membuat pengguna terkunci di halaman luar.
+            if aktif && !sesi.hostSaatIni.isEmpty && !sesi.hostSaatIni.hasSuffix("muse.ai") {
+                Button {
+                    if let k = sesi.koordinator { k.kembaliKeMuse() }
+                    else { sesi.webView?.load(permintaanRegion(sesi.urlMuseTerakhir ?? AppStore.urlMuse)) }
+                } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left").font(.caption.weight(.bold))
                         Text("Kembali ke Muse").font(.footnote.weight(.semibold))
                     }
                     .foregroundColor(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.black.opacity(0.78)).clipShape(Capsule())
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(Color.black.opacity(0.85)).clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.35)))
+                    .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
                 .padding(.leading, 12).padding(.top, 10)
+                .zIndex(10)
             }
         }
         .confirmationDialog("Tautan aplikasi luar",
