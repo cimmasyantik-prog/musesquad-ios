@@ -1422,6 +1422,11 @@ struct WebAkunView: UIViewRepresentable {
         /// Alasan gagal unggahan XHR/fetch sejak suntikan terakhir,
         /// supaya menunggu lampiran tidak menggantung penuh.
         private var gagalSejakSuntik: String?
+        /// Unggahan halaman untuk suntikan terakhir sudah mulai /
+        /// sudah selesai (XHR/fetch): antre menunggu kepastian ini
+        /// bila halaman mengunggah saat lampiran terpasang.
+        private var progresSejakSuntik = false
+        private var selesaiSejakSuntik = false
         private var pemilihFoto: PHPickerViewController?
         private var pemilihDokumen: UIDocumentPickerViewController?
         private var pemilihKamera: UIImagePickerController?
@@ -1561,6 +1566,8 @@ struct WebAkunView: UIViewRepresentable {
                 return
             }
             gagalSejakSuntik = nil
+            progresSejakSuntik = false
+            selesaiSejakSuntik = false
             sesi.progresUnggahan = 0
             sesi.statusUnggahan = antreTotal > 1
                 ? "(\(nomor)/\(antreTotal)) Menyiapkan \(berkas.nama)…"
@@ -1617,7 +1624,8 @@ struct WebAkunView: UIViewRepresentable {
         /// Garis dasar tidak terbaca (-1) = suntikan yang sudah
         /// diakui halaman dihitung berhasil tanpa tunggu.
         private func tungguLampiran(wv: WKWebView, dasar: Int, nama: String,
-                                    sisa: Int, selesai: @escaping (Bool, String) -> Void) {
+                                    sisa: Int, chipTunggu: Int = -1,
+                                    selesai: @escaping (Bool, String) -> Void) {
             if dasar < 0 { selesai(true, ""); return }
             if let alasan = gagalSejakSuntik {
                 selesai(false, alasan); return
@@ -1625,16 +1633,45 @@ struct WebAkunView: UIViewRepresentable {
             wv.evaluateJavaScript("window.__msHitungLampiran ? window.__msHitungLampiran() : -1") { hasil, _ in
                 let kini = (hasil as? NSNumber)?.intValue ?? -1
                 DispatchQueue.main.async {
+                    if let alasan = self.gagalSejakSuntik {
+                        selesai(false, alasan); return
+                    }
                     if kini > dasar {
-                        selesai(true, "")
-                    } else if let alasan = self.gagalSejakSuntik {
-                        selesai(false, alasan)
+                        // Lampiran terpasang. Bila halaman langsung
+                        // mengunggah (progres terlihat), tunggu
+                        // selesai/gagalnya supaya penolakan server
+                        // tercatat per file ini, bukan menimpa
+                        // ringkasan belakangan. Bila tidak ada
+                        // unggahan dalam masa tenggang 3 detik,
+                        // halaman mengunggah saat kirim: terpasang
+                        // saja sudah cukup, lanjut berkas berikutnya.
+                        if self.selesaiSejakSuntik {
+                            selesai(true, ""); return
+                        }
+                        let tenggang = chipTunggu < 0 ? 6 : chipTunggu
+                        if !self.progresSejakSuntik && tenggang <= 0 {
+                            selesai(true, ""); return
+                        }
+                        if sisa <= 0 {
+                            // Unggahan masih jalan lewat batas
+                            // tunggu: lampiran sudah terpasang,
+                            // jangan catat gagal palsu.
+                            selesai(true, ""); return
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            self.tungguLampiran(wv: wv, dasar: dasar, nama: nama,
+                                                sisa: sisa - 1,
+                                                chipTunggu: tenggang - 1,
+                                                selesai: selesai)
+                        }
                     } else if sisa <= 0 {
                         selesai(false, "lampiran tidak muncul di composer — periksa composer, lalu Coba lagi")
                     } else {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             self.tungguLampiran(wv: wv, dasar: dasar, nama: nama,
-                                                sisa: sisa - 1, selesai: selesai)
+                                                sisa: sisa - 1,
+                                                chipTunggu: chipTunggu,
+                                                selesai: selesai)
                         }
                     }
                 }
@@ -1689,6 +1726,7 @@ struct WebAkunView: UIViewRepresentable {
                     tampilkanPilihanUnggahan(accept: (d["accept"] as? String) ?? "",
                                              multiple: (d["multiple"] as? Bool) ?? false)
                 case "progres":
+                    if antreBerjalan { progresSejakSuntik = true }
                     let persen = (d["persen"] as? NSNumber)?.doubleValue ?? -1
                     DispatchQueue.main.async {
                         if !self.antreBerjalan {
@@ -1703,6 +1741,7 @@ struct WebAkunView: UIViewRepresentable {
                     }
                     PenjagaLatar.bersama.mulai("unggahan-\(sesi.akun.id.uuidString)")
                 case "selesai":
+                    if antreBerjalan { selesaiSejakSuntik = true }
                     if !antreBerjalan {
                         DispatchQueue.main.async {
                             self.sesi.progresUnggahan = 100
