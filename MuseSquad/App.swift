@@ -202,7 +202,7 @@ struct UjiOAuthView: View {
         }
         .onAppear {
             CatatUji.tulis("uji mulai mode=\(mode)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                 guard let wv = sesi.webView else { CatatUji.tulis("webview nil"); return }
                 switch mode {
                 case "redirect":
@@ -644,8 +644,21 @@ struct UjiTalkView: View {
 struct UjiFotoUploadView: View {
     @StateObject private var store = AppStore()
     @StateObject private var region = RegionOtomatis()
-    @StateObject private var sesi = SesiWeb(Akun(nama: "Asisten"))
+    @StateObject private var sesi: SesiWeb
     @State private var akunUji: Akun?
+    /// Webview lepas khusus uji ekstraksi profil: tanpa koordinator
+    /// sesi (yang memuat ulang muse.ai dan menimpa halaman lokal
+    /// uji — race terbukti di run pertama), base muse.ai supaya
+    /// syarat hostname kodeBacaProfil terpenuhi apa adanya.
+    private static var webUjiProfil: WKWebView?
+    init() {
+        // Sesi uji langsung membuka composer lokal runner lewat
+        // jalur urlAwalUji yang sama dengan uji ganti sesi/Talk,
+        // bukan loadHTMLString yang ditimpa muat ulang sesi.
+        let akun = Akun(nama: "Asisten")
+        SesiWeb.urlAwalUji[akun.id] = URL(string: "http://127.0.0.1:8767/")!
+        _sesi = StateObject(wrappedValue: SesiWeb(akun))
+    }
     @State private var barisLog: [String] = []
     func catat(_ teks: String) {
         CatatUji.tulis(teks)
@@ -708,7 +721,9 @@ struct UjiFotoUploadView: View {
             }
         }
     }
-    func ujiEkstraksiLaluUpload(_ wv: WKWebView) {
+    func ujiEkstraksiLaluUpload(_ wvSesi: WKWebView) {
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        Self.webUjiProfil = wv
         // Halaman 1: hanya lampiran SKILL.md di main/composer,
         // tanpa profil sidebar -> ekstraksi wajib kosong.
         let lampiran = "<div class='attachment'><img id=ikon width=36 height=36 style='border-radius:50%'><span>SKILL.md</span><button aria-label='Remove attachment SKILL.md'>x</button></div>"
@@ -719,11 +734,11 @@ struct UjiFotoUploadView: View {
             wv.evaluateJavaScript(ProfilMuse.kodeBacaProfil) { hasil, _ in
                 let r = (hasil as? String) ?? "?"
                 catat("UJI-FOTO \(r.isEmpty ? "PASS" : "FAIL") lampiran-skillmd-bukan-profil hasil=[\(r.prefix(120))]")
-                ujiAvatarAsli(wv, lampiran: lampiran, buatIkon: buatIkon)
+                ujiAvatarAsli(wv, wvSesi: wvSesi, lampiran: lampiran, buatIkon: buatIkon)
             }
         }
     }
-    func ujiAvatarAsli(_ wv: WKWebView, lampiran: String, buatIkon: String) {
+    func ujiAvatarAsli(_ wv: WKWebView, wvSesi: WKWebView, lampiran: String, buatIkon: String) {
         // Halaman 2: avatar sidebar asli Asisten/Connected PLUS
         // lampiran SKILL.md di main -> yang terbaca Asisten.
         let html2 = "<html><body style='background:#111;color:#fff'><aside><div><img id=ava width=40 height=40 style='border-radius:50%'><div>Asisten</div><div>Connected</div></div></aside><main><p>file untuk Bos</p>\(lampiran)</main><script>var c=document.createElement('canvas');c.width=80;c.height=80;var x=c.getContext('2d');x.fillStyle='#36c';x.fillRect(0,0,80,80);document.getElementById('ava').src=c.toDataURL('image/png');</script>\(buatIkon)</body></html>"
@@ -732,49 +747,32 @@ struct UjiFotoUploadView: View {
             wv.evaluateJavaScript(ProfilMuse.kodeBacaProfil) { hasil, _ in
                 let r = (hasil as? String) ?? "?"
                 catat("UJI-FOTO \(r.contains("Asisten") && !r.contains("SKILL") ? "PASS" : "FAIL") avatar-sidebar-terbaca hasil=[\(r.prefix(120))]")
-                ujiAntreUpload(wv)
+                ujiAntreUpload(wvSesi)
             }
         }
     }
-    func ujiAntreUpload(_ wv: WKWebView) {
-        // Composer uji: tiap change menambah chip lampiran +
-        // tombol Remove attachment, lalu fetch upload ke server
-        // lokal runner; file bernama gagal-* ditolak server 500
-        // dan chip-nya dicabut (meniru muse.ai menolak file).
-        let html = """
-        <html><body style='background:#111;color:#fff;font-family:sans-serif'>
-        <h2>Composer uji upload banyak file</h2>
-        <div id=wadah><div id=chips></div>
-        <textarea placeholder='Message' style='width:320px;height:44px'></textarea>
-        <input type=file id=f multiple></div>
-        <p id=st>menunggu</p>
-        <script>
-        document.getElementById('f').addEventListener('change',function(e){
-          var berkas=e.target.files[0]; if(!berkas)return;
-          var chip=document.createElement('span'); chip.className='chip';
-          chip.textContent=berkas.name+' ';
-          var b=document.createElement('button');
-          b.setAttribute('aria-label','Remove attachment '+berkas.name);
-          b.textContent='x'; chip.appendChild(b);
-          document.getElementById('chips').appendChild(chip);
-          var fd=new FormData(); fd.append('file',berkas);
-          var url=berkas.name.indexOf('gagal')===0?'/upload-gagal':'/upload';
-          fetch(url,{method:'POST',body:fd}).then(function(r){
-            document.getElementById('st').textContent+=' '+berkas.name+':'+r.status;
-            if(!r.ok)chip.remove();
-          });
-        });
-        </script></body></html>
-        """
-        muatHalaman(wv, html: html, base: URL(string: "http://127.0.0.1:8767/")!,
-                    penanda: "Composer uji") {
-            catat("UJI-UPLOAD mulai antre 3 file")
-            sesi.koordinator?.antrekanBerkas([
-                ("satu.txt", "text/plain", Data(repeating: 65, count: 300 * 1024)),
-                ("gagal-dua.txt", "text/plain", Data("ditolak server".utf8)),
-                ("tiga.txt", "text/plain", Data("file ketiga".utf8))
-            ])
-            pantauAntre(wv, sisa: 60)
+    func ujiAntreUpload(_ wv: WKWebView, sisa: Int = 30) {
+        // Composer uji disajikan server lokal runner di / (tiap
+        // change menambah chip + tombol Remove attachment, fetch
+        // upload; file gagal-* ditolak server 500 dan chip-nya
+        // dicabut, meniru muse.ai menolak file).
+        wv.evaluateJavaScript("(document.body?document.body.innerText:'')") { hasil, _ in
+            if ((hasil as? String) ?? "").contains("Composer uji") {
+                catat("UJI-UPLOAD mulai antre 3 file")
+                sesi.koordinator?.antrekanBerkas([
+                    ("satu.txt", "text/plain", Data(repeating: 65, count: 300 * 1024)),
+                    ("gagal-dua.txt", "text/plain", Data("ditolak server".utf8)),
+                    ("tiga.txt", "text/plain", Data("file ketiga".utf8))
+                ])
+                pantauAntre(wv, sisa: 60)
+            } else if sisa > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ujiAntreUpload(wv, sisa: sisa - 1)
+                }
+            } else {
+                catat("UJI-UPLOAD FAIL composer-uji-tidak-tampil")
+                catat("UJI-FOTO-UPLOAD SELESAI")
+            }
         }
     }
     func pantauAntre(_ wv: WKWebView, sisa: Int) {
@@ -838,7 +836,7 @@ struct UjiFotoUploadView: View {
         .environmentObject(store).environmentObject(region)
         .onAppear {
             ujiLogikaFoto()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                 guard let wv = sesi.webView else {
                     catat("UJI webview nil"); return
                 }
