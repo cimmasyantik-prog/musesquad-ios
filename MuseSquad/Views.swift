@@ -275,11 +275,17 @@ struct LembarEditNamaAkun: View {
         fotoPilihan != nil
             || (adaFotoManualTersimpan && !hapusFotoDipilih)
     }
-    private func terimaFoto(_ data: Data?) {
+    private func terimaFoto(_ data: Data?, namaFile: String? = nil) {
         memuatFoto = false
-        guard let data = data,
+        // Hanya gambar sungguhan yang ter-decode penuh boleh jadi
+        // foto profil. File .md/teks/dokumen ditolak dengan pesan
+        // jelas dan foto lama TIDAK berubah (fotoPilihan lama pun
+        // tidak disentuh).
+        guard let data = data, ProfilMuse.dataGambarSah(data),
               let kecil = ProfilMuse.kecilkanFotoManual(data) else {
-            galatEdit = "Foto itu tidak terbaca sebagai gambar — pilih foto lain"
+            galatEdit = namaFile.map {
+                "\($0) itu bukan file gambar — foto tidak diganti. Pilih foto JPG/PNG."
+            } ?? "Itu bukan gambar — foto tidak diganti. Pilih foto JPG/PNG."
             return
         }
         fotoPilihan = kecil
@@ -343,9 +349,10 @@ struct LembarEditNamaAkun: View {
             // atas tetap utama; profil Muse hanya sublabel bila beda.
             HStack(spacing: 10) {
                 AvatarAkun(akun: akun, ukuran: 36, abaikanFotoManual: true)
-                if let profil = store.profil(akun), !profil.nama.isEmpty {
+                if let profil = store.profil(akun),
+                   !ProfilMuse.bersihNama(profil.nama, sumber: "connected").isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Profil Muse: \(profil.nama)")
+                        Text("Profil Muse: \(ProfilMuse.bersihNama(profil.nama, sumber: "connected"))")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white).lineLimit(1)
                         Text("Terbaca dari sesi akun ini · \(profil.diperbarui.formatted(date: .abbreviated, time: .shortened))")
@@ -405,6 +412,14 @@ struct LembarEditNamaAkun: View {
                       selection: $itemGaleri, matching: .images)
         .onChange(of: itemGaleri) { item in
             guard let item = item else { return }
+            // Galeri hanya gambar: tipe item wajib UTType gambar,
+            // isinya tetap divalidasi decode di terimaFoto.
+            let tipeItem = item.supportedContentTypes.first
+            guard ProfilMuse.tipeGambarSah(tipeItem) else {
+                galatEdit = "Itu bukan gambar — foto tidak diganti. Pilih foto JPG/PNG."
+                itemGaleri = nil
+                return
+            }
             memuatFoto = true
             Task {
                 let data = try? await item.loadTransferable(type: Data.self)
@@ -415,14 +430,23 @@ struct LembarEditNamaAkun: View {
             }
         }
         .fileImporter(isPresented: $fileTerbuka,
-                      allowedContentTypes: [.image]) { hasil in
+                      allowedContentTypes: [.item]) { hasil in
             switch hasil {
             case .success(let url):
+                // File apa pun boleh dipilih supaya file bukan
+                // gambar (.md/teks/dokumen) ditolak dengan pesan
+                // jelas, bukan diam-diam terpasang: UTType wajib
+                // gambar DAN isi wajib ter-decode (terimaFoto).
+                let ut = UTType(filenameExtension: url.pathExtension)
+                guard ProfilMuse.tipeGambarSah(ut) else {
+                    galatEdit = "\(url.lastPathComponent) itu bukan file gambar — foto tidak diganti. Pilih foto JPG/PNG."
+                    return
+                }
                 memuatFoto = true
                 let akses = url.startAccessingSecurityScopedResource()
                 let data = try? Data(contentsOf: url)
                 if akses { url.stopAccessingSecurityScopedResource() }
-                terimaFoto(data)
+                terimaFoto(data, namaFile: url.lastPathComponent)
             case .failure:
                 galatEdit = "File foto tidak bisa dibuka — coba file lain"
             }
@@ -786,7 +810,7 @@ struct SesiIsiView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: sesi.unggahanGagal ? "xmark.circle.fill" : "arrow.up.circle.fill")
                                     .foregroundColor(sesi.unggahanGagal ? .red : .green)
-                                Text(sesi.statusUnggahan).font(.footnote).foregroundColor(.white).lineLimit(2)
+                                Text(sesi.statusUnggahan).font(.footnote).foregroundColor(.white).lineLimit(4)
                                 Spacer(minLength: 4)
                                 if sesi.unggahanGagal {
                                     Button("Coba lagi") { sesi.koordinator?.cobaLagiUnggahan() }

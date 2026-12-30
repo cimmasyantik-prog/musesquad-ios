@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+import ImageIO
 
 /// Profil asli akun Muse (v1.0.24): nama + foto profil dibaca dari
 /// halaman muse.ai di webview SESI AKUN ITU SENDIRI (data store
@@ -84,6 +86,7 @@ enum ProfilMuse {
                 .trimmingCharacters(in: .whitespaces)
         }
         if n.isEmpty || n.count > 60 { return "" }
+        if namaSepertiBerkas(n) { return "" }
         if n.contains("@") || n.contains("/") || n.contains("\\")
             || n.lowercased().hasPrefix("http") { return "" }
         if n.range(of: #"^[0-9\s\-+.()]+$"#, options: .regularExpression) != nil { return "" }
@@ -94,12 +97,92 @@ enum ProfilMuse {
         return n
     }
 
+    /// Nama yang sebenarnya nama berkas ("SKILL.md", "foto.jpg",
+    /// "laporan akhir.pdf"): BUKAN nama profil. Ini akar bug
+    /// v1.0.26 di iPhone Bos: ikon lampiran SKILL.md di chat
+    /// terbaca sebagai foto profil + sublabel "Profil Muse:
+    /// SKILL.md". Nama orang tidak berakhiran ekstensi berkas.
+    static func namaSepertiBerkas(_ nama: String) -> Bool {
+        let n = nama.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.isEmpty { return false }
+        let ekstensi = "md|markdown|txt|text|pdf|doc|docx|xls|xlsx|ppt|pptx|csv|json|xml|zip|rar|7z|png|jpg|jpeg|gif|webp|heic|heif|avif|svg|bmp|tiff|mp4|mov|mp3|wav|m4a|ipa|apk|dmg|exe|html|htm"
+        if n.range(of: "(?i)\\.(" + ekstensi + ")$",
+                   options: .regularExpression) != nil { return true }
+        // Satu token "sesuatu.sesuatu" tanpa spasi = nama berkas.
+        if !n.contains(" "),
+           n.range(of: "^[^\\s.]+\\.[A-Za-z0-9]{1,6}$",
+                   options: .regularExpression) != nil { return true }
+        return false
+    }
+
+    /// Data benar-benar gambar yang bisa di-decode penuh (bukan
+    /// sekadar header): file .md/teks/dokumen/rusak = false.
+    /// ImageIO memaksa decode piksel, UIImage(data:) saja bisa
+    /// lolos untuk data setengah rusak.
+    static func dataGambarSah(_ data: Data) -> Bool {
+        guard !data.isEmpty, data.count <= 40_000_000,
+              let sumber = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(sumber) > 0,
+              let tipe = CGImageSourceGetType(sumber) as String?,
+              let ut = UTType(tipe), ut.conforms(to: .image),
+              CGImageSourceCreateImageAtIndex(sumber, 0, nil) != nil
+        else { return false }
+        return true
+    }
+
+    /// Tipe file pilihan pengguna benar-benar gambar (UTType).
+    static func tipeGambarSah(_ ut: UTType?) -> Bool {
+        guard let ut = ut else { return false }
+        return ut.conforms(to: .image)
+    }
+
+    /// Bersihkan cache profil rusak yang sudah tersimpan (v1.0.27):
+    /// nama seperti berkas = pasangan nama+foto otomatis itu hasil
+    /// salah ambil lampiran chat, dua-duanya dibuang (ikon MD
+    /// ter-decode sebagai JPEG sah, jadi cek decode saja tidak
+    /// cukup); foto otomatis/manual yang tidak ter-decode dibuang;
+    /// URL foto bukan gambar dibuang. Foto manual yang sah dan
+    /// profil otomatis yang sah tidak disentuh. Dipanggil saat
+    /// cache dimuat, jadi akun Bos kembali normal (huruf awal /
+    /// profil segar berikutnya) tanpa utak-atik manual.
+    static func bersihkanProfilRusak(_ profil: ProfilAkun) -> ProfilAkun {
+        var p = profil
+        if namaSepertiBerkas(p.nama)
+            || (!p.nama.isEmpty
+                && bersihNama(p.nama, sumber: "connected").isEmpty) {
+            p.nama = ""
+            p.fotoData = nil
+            p.fotoUrl = ""
+        }
+        if let foto = p.fotoData, !dataGambarSah(foto) { p.fotoData = nil }
+        if let manual = p.fotoManualData, !dataGambarSah(manual) {
+            p.fotoManualData = nil
+            p.fotoManualDiperbarui = nil
+        }
+        if !p.fotoUrl.isEmpty && !urlFotoLayak(p.fotoUrl) { p.fotoUrl = "" }
+        return p
+    }
+
     /// URL foto layak disimpan: https saja, wajar panjangnya.
     static func urlFotoLayak(_ url: String) -> Bool {
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        return u.hasPrefix("https://") && u.count <= 2048
+        guard u.hasPrefix("https://") && u.count <= 2048
             && !u.contains(" ") && !u.contains("\n")
             && !u.contains("\"") && !u.contains("<") && !u.contains(">")
+        else { return false }
+        // Jalur URL berakhiran ekstensi bukan-gambar (.md/.txt/
+        // .pdf/.svg dst) bukan foto profil, titik. Tanpa ekstensi
+        // (CDN avatar) boleh: AsyncImage hanya menampilkan yang
+        // benar-benar ter-decode, gagal = huruf awal.
+        let jalur = u.split(separator: "?").first.map(String.init) ?? u
+        if let titik = jalur.lastIndex(of: "."),
+           !jalur[titik...].contains("/") {
+            let ext = jalur[jalur.index(after: titik)...].lowercased()
+            let gambar: Set<String> = ["jpg", "jpeg", "png", "gif",
+                                       "webp", "heic", "heif", "avif", "bmp"]
+            if ext.count <= 5 && !gambar.contains(ext) { return false }
+        }
+        return true
     }
 
     /// Sublabel nama profil Muse: hanya bila terbaca dan BEDA dari
@@ -117,7 +200,8 @@ enum ProfilMuse {
     /// Kecilkan foto profil jadi JPEG maks 160px supaya cache per
     /// akun ringan; bukan gambar / terlalu besar = nil jujur.
     static func kecilkanFoto(_ data: Data) -> Data? {
-        guard data.count <= 1_500_000, let img = UIImage(data: data) else { return nil }
+        guard data.count <= 1_500_000, dataGambarSah(data),
+              let img = UIImage(data: data) else { return nil }
         let sisi: CGFloat = 160
         let skala = min(1, sisi / max(img.size.width, img.size.height))
         let ukuran = CGSize(width: max(1, img.size.width * skala),
@@ -141,7 +225,7 @@ enum ProfilMuse {
     /// tidak membebani cache per akun. Bukan gambar / kegedean
     /// tidak masuk akal = nil jujur, pemanggil menampilkan alasan.
     static func kecilkanFotoManual(_ data: Data) -> Data? {
-        guard data.count <= 40_000_000,
+        guard data.count <= 40_000_000, dataGambarSah(data),
               let img = UIImage(data: data),
               img.size.width > 0, img.size.height > 0 else { return nil }
         let sisi = min(512, min(img.size.width, img.size.height))
@@ -198,6 +282,8 @@ enum ProfilMuse {
     n=n.replace(/^[\s\u00b7|\-:,]+|[\s\u00b7|\-:,]+$/g,'').trim();
     if(!n||n.length>60)return '';
     if(n.indexOf('@')>=0||n.indexOf('/')>=0)return '';
+    if(/\.(md|markdown|txt|text|pdf|doc|docx|xls|xlsx|ppt|pptx|csv|json|xml|zip|rar|7z|png|jpg|jpeg|gif|webp|heic|heif|avif|svg|bmp|tiff|mp4|mov|mp3|wav|m4a|ipa|apk|dmg|exe|html|htm)$/i.test(n))return '';
+    if(n.indexOf(' ')<0&&/^[^\s.]+\.[A-Za-z0-9]{1,6}$/.test(n))return '';
     if(/^[0-9\s\-+.()]+$/.test(n))return '';
     if(/^\d+\s+(scheduled|tugas)/i.test(n))return '';
     if(BAD.indexOf(n.toLowerCase())>=0)return '';
@@ -237,6 +323,10 @@ enum ProfilMuse {
     var src=img.currentSrc||img.src||'';
     if(!src||(src.indexOf('https://')!==0&&src.indexOf('data:image/')!==0))continue;
     if(/logo|favicon|sprite|placeholder|emoji|badge/i.test(src))continue;
+    var altTeks=((img.getAttribute('alt')||'')+' '+(img.getAttribute('aria-label')||'')+' '+(img.getAttribute('title')||''));
+    if(/\.(md|markdown|txt|pdf|docx?|xlsx?|pptx?|csv|zip|mp4|mp3)(\s|$)/i.test(altTeks))continue;
+    if(/file|document|attachment|lampiran|berkas|doc-icon|filetype|file-icon/i.test(src+' '+altTeks))continue;
+    if(img.closest('main,[role="main"],form,[class*="composer" i],[class*="message" i],[class*="attachment" i],[class*="lampiran" i],[data-testid*="message" i],[data-testid*="attachment" i],[contenteditable="true"]'))continue;
     var r=img.getBoundingClientRect();
     if(r.width<14||r.height<14||r.width>110||r.height>110)continue;
     var ratio=r.width/r.height;
@@ -249,12 +339,13 @@ enum ProfilMuse {
     if(strong)score+=40;
     if(img.closest('nav,aside,[class*="sidebar" i],[class*="side-bar" i]'))score+=30;
     if(img.closest('header'))score+=10;
-    if(img.closest('main,[role="main"]'))score-=50;
+    var diSidebar=!!img.closest('nav,aside,[class*="sidebar" i],[class*="side-bar" i]');
     if(/avatar|profile|photo|user|picture/i.test(src))score+=15;
     var wadahTeks='';
     var wadah=img.closest('button,a,[role="button"],li,div');
     if(wadah)wadahTeks=(wadah.innerText||'').slice(0,200);
-    if(/connected|terhubung/i.test(wadahTeks))score+=50;
+    var adaConnected=/connected|terhubung/i.test(wadahTeks);
+    if(adaConnected)score+=50;
     var nm=nameNear(img);
     if(nm&&nm.toLowerCase()!=='muse')score+=25;
     else if(nm&&strong)score+=25;
@@ -262,10 +353,10 @@ enum ProfilMuse {
     var radius='';try{radius=st.borderRadius||'';}catch(e){}
     if(/50%|999|100%/.test(radius))score+=20;
     if(r.left<340||r.top<100)score+=5;
-    if(!best||score>best.score)best={score:score,name:nm,photo:src,strong:strong};}
+    if(!best||score>best.score)best={score:score,name:nm,photo:src,strong:strong,connected:adaConnected,sidebar:diSidebar};}
     var nama=namaConnected();var sumber=nama?'connected':'';
     var foto='';
-    if(best&&best.score>=35&&(best.name||best.strong||nama)){
+    if(best&&best.score>=55&&(best.strong||best.connected||(best.sidebar&&best.name))){
     foto=best.photo;
     if(!nama&&best.name){nama=best.name;sumber='avatar';}}
     if(!nama){
@@ -278,7 +369,7 @@ enum ProfilMuse {
     window.__msProfilData='';
     var adaData=false;
     if(foto){
-    if(foto.indexOf('data:image/')===0){
+    if(foto.indexOf('data:image/')===0&&foto.indexOf('data:image/svg')!==0){
     if(foto.length<=900000){window.__msProfilData=foto;adaData=true;}
     foto='';
     }else{
@@ -286,7 +377,7 @@ enum ProfilMuse {
     try{fetch(foto,{credentials:'include'})
     .then(function(resp){return resp.blob();})
     .then(function(blob){
-    if(!blob||blob.size>700000||blob.type.indexOf('image/')!==0)return;
+    if(!blob||blob.size>700000||blob.type.indexOf('image/')!==0||blob.type.indexOf('svg')>=0)return;
     var fr=new FileReader();
     fr.onload=function(){window.__msProfilData=''+fr.result;};
     fr.readAsDataURL(blob);})

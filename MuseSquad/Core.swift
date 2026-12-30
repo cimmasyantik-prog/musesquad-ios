@@ -431,7 +431,10 @@ final class AppStore: ObservableObject {
     /// ProfilMuse.kecilkanFotoManual) permanen per akun. Profil
     /// otomatis yang sudah terbaca tidak ikut terhapus.
     func aturFotoManual(_ a: Akun, dataKecil: Data) {
-        guard akunList.contains(where: { $0.id == a.id }) else { return }
+        // Pertahanan terakhir: data bukan gambar ter-decode
+        // (.md/teks/dokumen/rusak) tidak pernah jadi foto manual.
+        guard akunList.contains(where: { $0.id == a.id }),
+              ProfilMuse.dataGambarSah(dataKecil) else { return }
         var baru = profilCache[a.id] ?? ProfilAkun()
         baru.fotoManualData = dataKecil
         baru.fotoManualDiperbarui = Date()
@@ -460,6 +463,10 @@ final class AppStore: ObservableObject {
     func perbaruiProfil(akunId: UUID, nama: String, sumber: String,
                         fotoData: Data?, fotoUrl: String) {
         guard akunList.contains(where: { $0.id == akunId }) else { return }
+        // Nama seperti berkas = hasil salah ambil lampiran chat
+        // (ikon SKILL.md, v1.0.26): tolak SELURUH hasil bacaan
+        // itu, fotonya pun jangan disimpan sendirian.
+        if ProfilMuse.namaSepertiBerkas(nama) { return }
         let namaBersih = ProfilMuse.bersihNama(nama, sumber: sumber)
         let fotoKecil = fotoData.flatMap { ProfilMuse.kecilkanFoto($0) }
         let urlLayak = ProfilMuse.urlFotoLayak(fotoUrl)
@@ -550,12 +557,21 @@ final class AppStore: ObservableObject {
         if let x = d.data(forKey: "ms.profil"),
            let v = try? JSONDecoder().decode([String: ProfilAkun].self, from: x) {
             // Hanya cache akun yang masih ada; sisanya dibuang.
+            // Cache rusak lama (nama/foto hasil salah ambil
+            // lampiran SKILL.md, foto bukan gambar) dibersihkan
+            // di sini saat aplikasi dibuka (v1.0.27), lalu hasil
+            // bersihnya disimpan balik supaya tidak kembali.
             let ids = Set(akunList.map { $0.id })
+            var adaDibersihkan = false
             profilCache = Dictionary(uniqueKeysWithValues: v.compactMap { k, p in
-                guard let id = UUID(uuidString: k), ids.contains(id),
-                      !p.kosong else { return nil }
-                return (id, p)
+                guard let id = UUID(uuidString: k), ids.contains(id)
+                else { return nil }
+                let bersih = ProfilMuse.bersihkanProfilRusak(p)
+                if bersih != p { adaDibersihkan = true }
+                guard !bersih.kosong else { return nil }
+                return (id, bersih)
             })
+            if adaDibersihkan { simpanProfil() }
         }
     }
     func tambah(nama: String, email: String = "") -> Akun {

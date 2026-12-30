@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 /// peluncuran -ujiOAuth). Menulis peristiwa cegatan/login aman ke
 /// Documents/uji-oauth.log supaya bisa ditarik dan diperiksa terukur.
 enum CatatUji {
-    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") || ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") || ProcessInfo.processInfo.arguments.contains("-ujiTalk") }
+    static var aktif: Bool { ProcessInfo.processInfo.arguments.contains("-ujiOAuth") || ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") || ProcessInfo.processInfo.arguments.contains("-ujiTalk") || ProcessInfo.processInfo.arguments.contains("-ujiFotoUpload") }
     static func tulis(_ teks: String) {
         guard aktif else { return }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -207,13 +207,46 @@ let skripUnggahan = """
      return 'picker-selesai';
    }
    var input=inputTerakhir||document.querySelector('input[type=file]');
-   if(!input)return 'input-tidak-ada';
    try{
-     var dt=new DataTransfer(); dt.items.add(berkas); input.files=dt.files;
+     var dt=new DataTransfer(); dt.items.add(berkas);
+     if(input){
+       input.files=dt.files;
+       input.dispatchEvent(new Event('input',{bubbles:true}));
+       input.dispatchEvent(new Event('change',{bubbles:true}));
+       return 'tersuntik:'+berkas.name+':'+berkas.size;
+     }
+     // Jalur showOpenFilePicker berkas ke-2 dst: resolver picker
+     // sudah dipakai berkas pertama dan tidak ada input file.
+     // Tempel ke composer (chat menerima paste file), jangan
+     // buang berkas sisanya diam-diam.
+     var comp=document.querySelector('[contenteditable="true"],textarea');
+     if(comp){
+       comp.focus();
+       var ev=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt});
+       comp.dispatchEvent(ev);
+       return 'tersuntik-tempel:'+berkas.name+':'+berkas.size;
+     }
+     return 'input-tidak-ada';
    }catch(e){return 'gagal-set-files:'+e.message;}
-   input.dispatchEvent(new Event('input',{bubbles:true}));
-   input.dispatchEvent(new Event('change',{bubbles:true}));
-   return 'tersuntik:'+berkas.name+':'+berkas.size;
+ };
+ // Jumlah lampiran yang SUDAH terpasang di composer (tombol hapus
+ // lampiran di sekitar kolom ketik), bukti halaman menerima satu
+ // berkas sebelum berkas antre berikutnya disuntikkan. Lampiran
+ // di riwayat chat tidak ikut dihitung (di luar wadah composer).
+ window.__msHitungLampiran=function(){
+   try{
+     var comp=document.querySelector('[contenteditable="true"],textarea');
+     var wadah=comp, naik=0;
+     while(wadah&&naik<7&&wadah.parentElement){wadah=wadah.parentElement;naik++;}
+     var akar=wadah||document;
+     var n=0, btns=akar.querySelectorAll('button[aria-label]');
+     for(var i=0;i<btns.length;i++){
+       var ra=(btns[i].getAttribute('aria-label')||'').toLowerCase();
+       if(ra.indexOf('remove attachment')>=0||ra.indexOf('hapus lampiran')>=0
+          ||ra.indexOf('remove file')>=0||ra.indexOf('hapus berkas')>=0)n++;
+     }
+     return n;
+   }catch(e){return -1;}
  };
  window.__msBatalSuntik=function(){
    suntik=null;
@@ -1372,6 +1405,23 @@ struct WebAkunView: UIViewRepresentable {
         // Berkas disuntikkan ke webview SESI INI saja (data store akun
         // ini), berpotongan 256 KB supaya file besar tidak macet.
         private var berkasUnggahanTerakhir: (nama: String, tipe: String, data: Data)?
+        // Antre upload banyak file (v1.0.27): dulu picker foto/file
+        // hanya mengambil berkas PERTAMA (results.first/urls.first)
+        // dan sisanya dibuang diam-diam. Sekarang semua berkas
+        // terpilih masuk antre, disuntik satu per satu menunggu
+        // lampiran sebelumnya muncul di composer, gagal satu tidak
+        // membatalkan sisanya, dan ringkasan berhasil/gagal per
+        // file tampil di akhir (Coba lagi = yang gagal saja).
+        struct BerkasAntre { let nama: String; let tipe: String; let data: Data }
+        private var antreUnggahan: [BerkasAntre] = []
+        private var antreBerjalan = false
+        private var antreTotal = 0
+        private var antreSelesai = 0
+        private var antreBerhasil: [String] = []
+        private var antreGagal: [(berkas: BerkasAntre?, nama: String, alasan: String)] = []
+        /// Alasan gagal unggahan XHR/fetch sejak suntikan terakhir,
+        /// supaya menunggu lampiran tidak menggantung penuh.
+        private var gagalSejakSuntik: String?
         private var pemilihFoto: PHPickerViewController?
         private var pemilihDokumen: UIDocumentPickerViewController?
         private var pemilihKamera: UIImagePickerController?
@@ -1384,7 +1434,8 @@ struct WebAkunView: UIViewRepresentable {
             DispatchQueue.main.async {
                 guard let presenter = self.presenterUnggahan else { return }
                 let lembar = UIAlertController(title: "Lampirkan ke sesi \(self.sesi.akun.nama)",
-                                               message: nil, preferredStyle: .actionSheet)
+                                               message: "Bisa pilih banyak file sekaligus — diunggah satu per satu berurutan, kemajuannya tampil per file.",
+                                               preferredStyle: .actionSheet)
                 lembar.addAction(UIAlertAction(title: "Foto / Video", style: .default) { _ in
                     self.pilihFoto(multiple: multiple)
                 })
@@ -1409,7 +1460,7 @@ struct WebAkunView: UIViewRepresentable {
         func pilihFoto(multiple: Bool) {
             var cfg = PHPickerConfiguration(photoLibrary: .shared())
             cfg.filter = .any(of: [.images, .videos])
-            cfg.selectionLimit = multiple ? 5 : 1
+            cfg.selectionLimit = multiple ? 10 : 1
             let picker = PHPickerViewController(configuration: cfg)
             picker.delegate = self
             pemilihFoto = picker
@@ -1429,60 +1480,179 @@ struct WebAkunView: UIViewRepresentable {
             pemilihKamera = picker
             presenterUnggahan?.present(picker, animated: true)
         }
-        /// Suntik berkas ke halaman sesi ini berpotongan; status progres
-        /// tampil, gagal tampil alasan (tombol Coba lagi menyuntik ulang
-        /// berkas yang sama tanpa memilih ulang).
-        func suntikBerkas(nama: String, tipe: String, data: Data) {
-            berkasUnggahanTerakhir = (nama, tipe, data)
-            guard let wv = sesi.webView else { return }
-            if data.count > 100 * 1024 * 1024 {
-                sesi.statusUnggahan = "Gagal mengunggah: \(nama) lebih dari 100 MB, terlalu besar untuk lampiran"
-                sesi.unggahanGagal = true
+        /// Masukkan berkas ke antre upload sesi ini. Antre yang
+        /// sedang jalan tidak ditimpa: berkas baru menyusul di
+        /// belakangnya. gagalAwal = berkas yang sudah gagal dibaca
+        /// dari picker, tetap masuk ringkasan per file.
+        func antrekanBerkas(_ daftar: [(nama: String, tipe: String, data: Data)],
+                            gagalAwal: [(nama: String, alasan: String)] = []) {
+            let baru = daftar.map { BerkasAntre(nama: $0.nama, tipe: $0.tipe, data: $0.data) }
+            if !antreBerjalan {
+                antreTotal = 0; antreSelesai = 0
+                antreBerhasil = []; antreGagal = []
+                antreBerjalan = true
+                PenjagaLatar.bersama.mulai("unggahan-\(sesi.akun.id.uuidString)")
+            }
+            antreTotal += baru.count + gagalAwal.count
+            for g in gagalAwal {
+                antreGagal.append((nil, g.nama, g.alasan)); antreSelesai += 1
+            }
+            antreUnggahan.append(contentsOf: baru)
+            sesi.unggahanGagal = false
+            sesi.statusUnggahan = antreTotal > 1
+                ? "Mengunggah \(antreTotal) file satu per satu berurutan…"
+                : "Menyiapkan lampiran…"
+            prosesAntreBerikutnya()
+        }
+        private func prosesAntreBerikutnya() {
+            guard antreBerjalan else { return }
+            guard !antreUnggahan.isEmpty else { selesaiAntre(); return }
+            let berkas = antreUnggahan.removeFirst()
+            let nomor = antreSelesai + 1
+            suntikSatu(berkas, nomor: nomor) { [weak self] ok, alasan in
+                guard let self = self else { return }
+                self.antreSelesai += 1
+                if ok {
+                    self.antreBerhasil.append(berkas.nama)
+                } else {
+                    self.antreGagal.append((berkas, berkas.nama, alasan))
+                }
+                CatatUji.tulis("antre unggahan \(nomor)/\(self.antreTotal) \(berkas.nama) \(ok ? "PASS" : "GAGAL " + alasan)")
+                self.prosesAntreBerikutnya()
+            }
+        }
+        private func selesaiAntre() {
+            antreBerjalan = false
+            PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
+            sesi.progresUnggahan = antreGagal.isEmpty ? 100 : -1
+            sesi.unggahanGagal = !antreGagal.isEmpty
+            if antreTotal == 0 {
+                sesi.statusUnggahan = "Tidak ada file terpilih"
+                sesi.unggahanGagal = false
+            } else if antreTotal <= 1 {
+                sesi.statusUnggahan = antreGagal.isEmpty
+                    ? "Lampiran \(antreBerhasil.first ?? "") terpasang — siap dikirim"
+                    : "Gagal mengunggah \(antreGagal[0].nama): \(antreGagal[0].alasan) — Coba lagi"
+            } else if antreGagal.isEmpty {
+                sesi.statusUnggahan = "Selesai: \(antreBerhasil.count) dari \(antreTotal) file terpasang sebagai lampiran — siap dikirim"
+            } else {
+                let daftarGagal = antreGagal.map { "\($0.nama) (\($0.alasan))" }
+                    .joined(separator: ", ")
+                sesi.statusUnggahan = "Selesai: \(antreBerhasil.count) dari \(antreTotal) file terpasang. Gagal: \(daftarGagal). Ketuk Coba lagi untuk yang gagal saja."
+            }
+            CatatUji.tulis("antre unggahan SELESAI berhasil=\(antreBerhasil.count) gagal=\(antreGagal.count) total=\(antreTotal)")
+        }
+        /// Suntik SATU berkas berpotongan 256 KB, lalu tunggu
+        /// lampirannya muncul di composer (jumlah tombol hapus
+        /// lampiran bertambah) sebelum berkas antre berikutnya —
+        /// muse.ai menerima satu berkas per suntikan, jadi
+        /// suntikan bergantian ini yang membuat semua file masuk.
+        /// Gagal unggahan dari halaman menghentikan tunggu lebih
+        /// awal; batas tunggu 20 detik, lewat itu berkas dicatat
+        /// gagal terkonfirmasi dan antre lanjut ke berikutnya.
+        private func suntikSatu(_ berkas: BerkasAntre, nomor: Int,
+                                selesai: @escaping (Bool, String) -> Void) {
+            berkasUnggahanTerakhir = (berkas.nama, berkas.tipe, berkas.data)
+            guard let wv = sesi.webView else {
+                selesai(false, "sesi belum terbuka"); return
+            }
+            if berkas.data.count > 100 * 1024 * 1024 {
+                selesai(false, "lebih dari 100 MB, terlalu besar untuk lampiran")
                 return
             }
-            PenjagaLatar.bersama.mulai("unggahan-\(sesi.akun.id.uuidString)")
-            sesi.unggahanGagal = false
+            gagalSejakSuntik = nil
             sesi.progresUnggahan = 0
-            sesi.statusUnggahan = "Menyiapkan \(nama) (\(data.count / 1024) KB)…"
+            sesi.statusUnggahan = antreTotal > 1
+                ? "(\(nomor)/\(antreTotal)) Menyiapkan \(berkas.nama)…"
+                : "Menyiapkan \(berkas.nama) (\(berkas.data.count / 1024) KB)…"
             func jsonStr(_ t: String) -> String {
                 (try? JSONSerialization.data(withJSONObject: [t]))
                     .flatMap { String(data: $0, encoding: .utf8) }
                     .map { String($0.dropFirst().dropLast()) } ?? "\"\""
             }
-            wv.evaluateJavaScript("window.__msMulaiSuntik(\(jsonStr(nama)),\(jsonStr(tipe)))") { _, _ in
-                let ukuranPotong = 256 * 1024
-                var offset = 0
-                func kirimPotong() {
-                    if offset >= data.count {
-                        wv.evaluateJavaScript("window.__msSelesaiSuntik()") { hasil, err in
-                            let r = (hasil as? String) ?? "gagal: \(err?.localizedDescription ?? "?")"
-                            CatatUji.tulis("suntik berkas \(nama): \(r)")
-                            DispatchQueue.main.async {
-                                if r.hasPrefix("tersuntik") || r == "picker-selesai" {
-                                    self.sesi.statusUnggahan = "Lampiran \(nama) siap — mengunggah…"
-                                    self.sesi.progresUnggahan = -1
-                                } else {
-                                    self.sesi.statusUnggahan = "Gagal mengunggah \(nama): \(r) — buka composer lalu Coba lagi"
-                                    self.sesi.unggahanGagal = true
-                                    PenjagaLatar.bersama.selesai("unggahan-\(self.sesi.akun.id.uuidString)")
+            // Jumlah lampiran sebelum suntik = garis dasar bukti.
+            wv.evaluateJavaScript("window.__msHitungLampiran ? window.__msHitungLampiran() : -1") { hasil, _ in
+                let dasar = (hasil as? NSNumber)?.intValue ?? -1
+                wv.evaluateJavaScript("window.__msMulaiSuntik(\(jsonStr(berkas.nama)),\(jsonStr(berkas.tipe)))") { _, _ in
+                    let ukuranPotong = 256 * 1024
+                    var offset = 0
+                    func kirimPotong() {
+                        if offset >= berkas.data.count {
+                            wv.evaluateJavaScript("window.__msSelesaiSuntik()") { hasil, err in
+                                let r = (hasil as? String) ?? "gagal: \(err?.localizedDescription ?? "?")"
+                                CatatUji.tulis("suntik berkas \(berkas.nama): \(r)")
+                                DispatchQueue.main.async {
+                                    if r.hasPrefix("tersuntik") || r == "picker-selesai" {
+                                        self.sesi.statusUnggahan = self.antreTotal > 1
+                                            ? "(\(nomor)/\(self.antreTotal)) Mengunggah \(berkas.nama)…"
+                                            : "Lampiran \(berkas.nama) siap — mengunggah…"
+                                        self.sesi.progresUnggahan = -1
+                                        self.tungguLampiran(wv: wv, dasar: dasar,
+                                                            nama: berkas.nama,
+                                                            sisa: 40, selesai: selesai)
+                                    } else {
+                                        selesai(false, "halaman menolak lampiran (\(r)) — buka composer lalu Coba lagi")
+                                    }
                                 }
                             }
+                            return
                         }
-                        return
+                        let akhir = min(offset + ukuranPotong, berkas.data.count)
+                        let b64 = berkas.data.subdata(in: offset..<akhir).base64EncodedString()
+                        offset = akhir
+                        DispatchQueue.main.async {
+                            self.sesi.progresUnggahan = Double(offset) * 100 / Double(max(1, berkas.data.count))
+                            self.sesi.statusUnggahan = self.antreTotal > 1
+                                ? "(\(nomor)/\(self.antreTotal)) Menyiapkan \(berkas.nama)… \(Int(self.sesi.progresUnggahan))%"
+                                : "Menyiapkan \(berkas.nama)… \(Int(self.sesi.progresUnggahan))%"
+                        }
+                        wv.evaluateJavaScript("window.__msPotonganSuntik('\(b64)')") { _, _ in kirimPotong() }
                     }
-                    let akhir = min(offset + ukuranPotong, data.count)
-                    let b64 = data.subdata(in: offset..<akhir).base64EncodedString()
-                    offset = akhir
-                    DispatchQueue.main.async {
-                        self.sesi.progresUnggahan = Double(offset) * 100 / Double(max(1, data.count))
-                        self.sesi.statusUnggahan = "Menyiapkan \(nama)… \(Int(self.sesi.progresUnggahan))%"
-                    }
-                    wv.evaluateJavaScript("window.__msPotonganSuntik('\(b64)')") { _, _ in kirimPotong() }
+                    kirimPotong()
                 }
-                kirimPotong()
             }
         }
+        /// Poll jumlah lampiran composer tiap 0,5 detik (maks
+        /// `sisa` kali): bertambah = berkas diterima halaman.
+        /// Garis dasar tidak terbaca (-1) = suntikan yang sudah
+        /// diakui halaman dihitung berhasil tanpa tunggu.
+        private func tungguLampiran(wv: WKWebView, dasar: Int, nama: String,
+                                    sisa: Int, selesai: @escaping (Bool, String) -> Void) {
+            if dasar < 0 { selesai(true, ""); return }
+            if let alasan = gagalSejakSuntik {
+                selesai(false, alasan); return
+            }
+            wv.evaluateJavaScript("window.__msHitungLampiran ? window.__msHitungLampiran() : -1") { hasil, _ in
+                let kini = (hasil as? NSNumber)?.intValue ?? -1
+                DispatchQueue.main.async {
+                    if kini > dasar {
+                        selesai(true, "")
+                    } else if let alasan = self.gagalSejakSuntik {
+                        selesai(false, alasan)
+                    } else if sisa <= 0 {
+                        selesai(false, "lampiran tidak muncul di composer — periksa composer, lalu Coba lagi")
+                    } else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            self.tungguLampiran(wv: wv, dasar: dasar, nama: nama,
+                                                sisa: sisa - 1, selesai: selesai)
+                        }
+                    }
+                }
+            }
+        }
+        /// Kompatibilitas jalur satu berkas (kamera, uji): masuk
+        /// antre yang sama, jadi tidak pernah menimpa antre jalan.
+        func suntikBerkas(nama: String, tipe: String, data: Data) {
+            antrekanBerkas([(nama, tipe, data)])
+        }
+        /// Coba lagi hanya berkas yang gagal di antre terakhir
+        /// (yang berhasil tidak diunggah ulang/dobel).
         func cobaLagiUnggahan() {
+            let gagal = antreGagal.compactMap { $0.berkas }
+            if !gagal.isEmpty {
+                antrekanBerkas(gagal.map { ($0.nama, $0.tipe, $0.data) })
+                return
+            }
             guard let b = berkasUnggahanTerakhir else {
                 sesi.statusUnggahan = "Tidak ada berkas untuk dicoba lagi — pilih lampiran dulu"
                 return
@@ -1521,28 +1691,41 @@ struct WebAkunView: UIViewRepresentable {
                 case "progres":
                     let persen = (d["persen"] as? NSNumber)?.doubleValue ?? -1
                     DispatchQueue.main.async {
-                        self.sesi.unggahanGagal = false
-                        self.sesi.progresUnggahan = persen
-                        self.sesi.statusUnggahan = persen >= 0
-                            ? "Mengunggah lampiran… \(Int(persen))%"
-                            : "Mengunggah lampiran…"
+                        if !self.antreBerjalan {
+                            self.sesi.unggahanGagal = false
+                            self.sesi.statusUnggahan = persen >= 0
+                                ? "Mengunggah lampiran… \(Int(persen))%"
+                                : "Mengunggah lampiran…"
+                        }
+                        // Antre jalan: status per file milik antre,
+                        // persen halaman hanya mengisi bilah progres.
+                        if persen >= 0 { self.sesi.progresUnggahan = persen }
                     }
                     PenjagaLatar.bersama.mulai("unggahan-\(sesi.akun.id.uuidString)")
                 case "selesai":
-                    DispatchQueue.main.async {
-                        self.sesi.progresUnggahan = 100
-                        self.sesi.statusUnggahan = "Lampiran terkirim"
-                        self.sesi.unggahanGagal = false
+                    if !antreBerjalan {
+                        DispatchQueue.main.async {
+                            self.sesi.progresUnggahan = 100
+                            self.sesi.statusUnggahan = "Lampiran terkirim"
+                            self.sesi.unggahanGagal = false
+                        }
+                        PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
                     }
-                    PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
                     CatatUji.tulis("unggahan selesai akun=\(sesi.akun.nama)")
                 case "gagal":
                     let alasan = (d["alasan"] as? String) ?? "alasan tidak diketahui"
-                    DispatchQueue.main.async {
-                        self.sesi.statusUnggahan = "Gagal mengunggah: \(alasan)"
-                        self.sesi.unggahanGagal = true
+                    if antreBerjalan {
+                        // Berkas antre yang sedang ditunggu dicatat
+                        // gagal dengan alasan ini, antre lanjut ke
+                        // berkas berikutnya (tidak membatalkan sisa).
+                        gagalSejakSuntik = alasan
+                    } else {
+                        DispatchQueue.main.async {
+                            self.sesi.statusUnggahan = "Gagal mengunggah: \(alasan)"
+                            self.sesi.unggahanGagal = true
+                        }
+                        PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
                     }
-                    PenjagaLatar.bersama.selesai("unggahan-\(sesi.akun.id.uuidString)")
                     CatatUji.tulis("unggahan gagal: \(alasan)")
                 default: break
                 }
@@ -1580,41 +1763,65 @@ struct WebAkunView: UIViewRepresentable {
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             picker.dismiss(animated: true); pemilihFoto = nil
-            guard let hasil = results.first else {
+            guard !results.isEmpty else {
                 sesi.webView?.evaluateJavaScript("window.__msBatalSuntik && window.__msBatalSuntik()")
                 return
             }
-            let provider = hasil.itemProvider
-            let tipeId = provider.registeredTypeIdentifiers.first ?? UTType.data.identifier
-            let ut = UTType(tipeId)
-            let nama = "lampiran-\(Int(Date().timeIntervalSince1970)).\(ut?.preferredFilenameExtension ?? "bin")"
-            let mime = ut?.preferredMIMEType ?? "application/octet-stream"
-            sesi.statusUnggahan = "Membaca foto/video pilihan…"
-            provider.loadDataRepresentation(forTypeIdentifier: tipeId) { [weak self] data, err in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if let data {
-                        self.suntikBerkas(nama: nama, tipe: mime, data: data)
-                    } else {
-                        self.sesi.statusUnggahan = "Gagal membaca foto: \(err?.localizedDescription ?? "tidak diketahui")"
-                        self.sesi.unggahanGagal = true
+            // SEMUA foto/video terpilih diunggah berurutan (v1.0.27),
+            // bukan cuma yang pertama. Dibaca semua dulu dengan
+            // urutan pilihan terjaga; yang gagal dibaca masuk
+            // ringkasan gagal per file, sisanya tetap jalan.
+            sesi.statusUnggahan = "Membaca \(results.count) foto/video pilihan…"
+            var terkumpul: [Int: (nama: String, tipe: String, data: Data)] = [:]
+            var gagalBaca: [(nama: String, alasan: String)] = []
+            var sisaBaca = results.count
+            let capWaktu = Int(Date().timeIntervalSince1970)
+            for (i, hasil) in results.enumerated() {
+                let provider = hasil.itemProvider
+                let tipeId = provider.registeredTypeIdentifiers.first ?? UTType.data.identifier
+                let ut = UTType(tipeId)
+                let nama = results.count > 1
+                    ? "lampiran-\(capWaktu)-\(i + 1).\(ut?.preferredFilenameExtension ?? "bin")"
+                    : "lampiran-\(capWaktu).\(ut?.preferredFilenameExtension ?? "bin")"
+                let mime = ut?.preferredMIMEType ?? "application/octet-stream"
+                provider.loadDataRepresentation(forTypeIdentifier: tipeId) { [weak self] data, err in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        if let data = data {
+                            terkumpul[i] = (nama, mime, data)
+                        } else {
+                            gagalBaca.append((nama, "gagal dibaca dari galeri: \(err?.localizedDescription ?? "tidak diketahui")"))
+                        }
+                        sisaBaca -= 1
+                        if sisaBaca == 0 {
+                            let urut = terkumpul.keys.sorted().compactMap { terkumpul[$0] }
+                            self.antrekanBerkas(urut, gagalAwal: gagalBaca)
+                        }
                     }
                 }
             }
         }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             pemilihDokumen = nil
-            guard let url = urls.first else { return }
-            let akses = url.startAccessingSecurityScopedResource()
-            defer { if akses { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                suntikBerkas(nama: url.lastPathComponent, tipe: mime, data: data)
-            } catch {
-                sesi.statusUnggahan = "Gagal membaca file: \(error.localizedDescription)"
-                sesi.unggahanGagal = true
+            guard !urls.isEmpty else { return }
+            // SEMUA file terpilih masuk antre berurutan (v1.0.27),
+            // bukan cuma urls.first. Yang gagal dibaca dicatat per
+            // file di ringkasan, sisanya tetap diunggah.
+            var daftar: [(nama: String, tipe: String, data: Data)] = []
+            var gagalBaca: [(nama: String, alasan: String)] = []
+            for url in urls {
+                let akses = url.startAccessingSecurityScopedResource()
+                defer { if akses { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    daftar.append((url.lastPathComponent, mime, data))
+                } catch {
+                    gagalBaca.append((url.lastPathComponent,
+                                      "gagal dibaca: \(error.localizedDescription)"))
+                }
             }
+            antrekanBerkas(daftar, gagalAwal: gagalBaca)
         }
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             pemilihDokumen = nil

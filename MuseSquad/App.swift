@@ -79,7 +79,9 @@ struct MuseSquadApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("-ujiTalk") {
+            if ProcessInfo.processInfo.arguments.contains("-ujiFotoUpload") {
+                UjiFotoUploadView()
+            } else if ProcessInfo.processInfo.arguments.contains("-ujiTalk") {
                 UjiTalkView()
             } else if ProcessInfo.processInfo.arguments.contains("-ujiGantiSesi") {
                 UjiGantiSesiView()
@@ -625,6 +627,222 @@ struct UjiTalkView: View {
                 var v: UIView? = kena; var webview = false
                 while let kini = v { if kini is WKWebView { webview = true }; v = kini.superview }
                 CatatUji.tulis("UJI-TALK \(webview ? "FAIL" : "PASS") sentuh-bebas t=\(Int(tunda)) kena=\(String(describing: type(of: kena)))")
+            }
+        }
+    }
+}
+
+/// Layar uji khusus simulator v1.0.27 (argumen -ujiFotoUpload):
+/// 1) logika foto profil — .md/teks ditolak, JPG/PNG diterima,
+///    cache rusak SKILL.md dibersihkan, foto manual sah utuh;
+/// 2) ekstraksi profil di halaman berisi lampiran SKILL.md —
+///    tidak boleh jadi nama/foto profil, avatar sidebar asli
+///    tetap terbaca;
+/// 3) antre upload 3 file dengan file tengah ditolak server —
+///    file 1+3 terpasang berurutan, ringkasan 2 dari 3 + gagal
+///    per file. Kartu akun + status tampil untuk screenshot QC.
+struct UjiFotoUploadView: View {
+    @StateObject private var store = AppStore()
+    @StateObject private var region = RegionOtomatis()
+    @StateObject private var sesi = SesiWeb(Akun(nama: "Asisten"))
+    @State private var akunUji: Akun?
+    @State private var barisLog: [String] = []
+    func catat(_ teks: String) {
+        CatatUji.tulis(teks)
+        barisLog.append(teks)
+    }
+    func gambarUji(warna: UIColor, png: Bool) -> Data {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80),
+                                          format: format).image { ctx in
+            warna.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
+        }
+        return png ? (img.pngData() ?? Data())
+                   : (img.jpegData(compressionQuality: 0.9) ?? Data())
+    }
+    func ujiLogikaFoto() {
+        let md = Data("# SKILL\nisi berkas markdown".utf8)
+        let jpg = gambarUji(warna: .systemBlue, png: false)
+        let png = gambarUji(warna: .systemGreen, png: true)
+        catat("UJI-FOTO \(ProfilMuse.kecilkanFotoManual(md) == nil && !ProfilMuse.dataGambarSah(md) ? "PASS" : "FAIL") md-ditolak")
+        catat("UJI-FOTO \(ProfilMuse.kecilkanFotoManual(jpg) != nil ? "PASS" : "FAIL") jpg-diterima")
+        catat("UJI-FOTO \(ProfilMuse.kecilkanFotoManual(png) != nil ? "PASS" : "FAIL") png-diterima")
+        catat("UJI-FOTO \(ProfilMuse.namaSepertiBerkas("SKILL.md") && ProfilMuse.bersihNama("SKILL.md", sumber: "connected").isEmpty ? "PASS" : "FAIL") nama-skillmd-ditolak")
+        catat("UJI-FOTO \(!ProfilMuse.urlFotoLayak("https://contoh.id/SKILL.md") && ProfilMuse.urlFotoLayak("https://contoh.id/avatar.png") ? "PASS" : "FAIL") url-bukan-gambar-ditolak")
+        // Cache rusak persis kasus Bos: nama SKILL.md + ikon MD
+        // (JPEG sah) sebagai foto otomatis + foto manual rusak.
+        var rusak = ProfilAkun()
+        rusak.nama = "SKILL.md"; rusak.fotoData = jpg
+        rusak.fotoUrl = "https://contoh.id/SKILL.md"
+        rusak.fotoManualData = md
+        let bersih = ProfilMuse.bersihkanProfilRusak(rusak)
+        catat("UJI-FOTO \(bersih.nama.isEmpty && bersih.fotoData == nil && bersih.fotoUrl.isEmpty && bersih.fotoManualData == nil && bersih.kosong ? "PASS" : "FAIL") cache-rusak-dibersihkan")
+        var sah = ProfilAkun()
+        sah.nama = "Asisten"; sah.fotoManualData = jpg
+        let sahBersih = ProfilMuse.bersihkanProfilRusak(sah)
+        catat("UJI-FOTO \(sahBersih.nama == "Asisten" && sahBersih.fotoManualData == jpg ? "PASS" : "FAIL") profil-sah-utuh")
+        // Kartu akun screenshot: akun Asisten dengan cache rusak
+        // yang sudah dibersihkan saat muat -> huruf awal, tanpa
+        // sublabel SKILL.md, tanpa ikon MD.
+        let akun = Akun(nama: "Asisten")
+        store.akunList = [akun]
+        if !bersih.kosong { store.profilCache[akun.id] = bersih }
+        akunUji = akun
+    }
+    func muatHalaman(_ wv: WKWebView, html: String, base: URL,
+                     penanda: String, sisa: Int = 8,
+                     selesai: @escaping () -> Void) {
+        wv.stopLoading()
+        wv.loadHTMLString(html, baseURL: base)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            wv.evaluateJavaScript("(document.body?document.body.innerText:'')") { hasil, _ in
+                if ((hasil as? String) ?? "").contains(penanda) {
+                    selesai()
+                } else if sisa > 0 {
+                    muatHalaman(wv, html: html, base: base, penanda: penanda,
+                                sisa: sisa - 1, selesai: selesai)
+                } else {
+                    catat("UJI halaman lokal GAGAL tampil penanda=\(penanda)")
+                    selesai()
+                }
+            }
+        }
+    }
+    func ujiEkstraksiLaluUpload(_ wv: WKWebView) {
+        // Halaman 1: hanya lampiran SKILL.md di main/composer,
+        // tanpa profil sidebar -> ekstraksi wajib kosong.
+        let lampiran = "<div class='attachment'><img id=ikon width=36 height=36 style='border-radius:50%'><span>SKILL.md</span><button aria-label='Remove attachment SKILL.md'>x</button></div>"
+        let buatIkon = "<script>var c=document.createElement('canvas');c.width=72;c.height=72;var x=c.getContext('2d');x.fillStyle='#888';x.fillRect(0,0,72,72);x.fillStyle='#fff';x.font='bold 28px sans-serif';x.fillText('MD',10,46);document.getElementById('ikon').src=c.toDataURL('image/png');</script>"
+        let html1 = "<html><body style='background:#111;color:#fff'><main><p>file untuk Bos</p>\(lampiran)</main><div class='composer'><textarea></textarea></div>\(buatIkon)</body></html>"
+        muatHalaman(wv, html: html1, base: URL(string: "https://muse.ai/")!,
+                    penanda: "SKILL.md") {
+            wv.evaluateJavaScript(ProfilMuse.kodeBacaProfil) { hasil, _ in
+                let r = (hasil as? String) ?? "?"
+                catat("UJI-FOTO \(r.isEmpty ? "PASS" : "FAIL") lampiran-skillmd-bukan-profil hasil=[\(r.prefix(120))]")
+                ujiAvatarAsli(wv, lampiran: lampiran, buatIkon: buatIkon)
+            }
+        }
+    }
+    func ujiAvatarAsli(_ wv: WKWebView, lampiran: String, buatIkon: String) {
+        // Halaman 2: avatar sidebar asli Asisten/Connected PLUS
+        // lampiran SKILL.md di main -> yang terbaca Asisten.
+        let html2 = "<html><body style='background:#111;color:#fff'><aside><div><img id=ava width=40 height=40 style='border-radius:50%'><div>Asisten</div><div>Connected</div></div></aside><main><p>file untuk Bos</p>\(lampiran)</main><script>var c=document.createElement('canvas');c.width=80;c.height=80;var x=c.getContext('2d');x.fillStyle='#36c';x.fillRect(0,0,80,80);document.getElementById('ava').src=c.toDataURL('image/png');</script>\(buatIkon)</body></html>"
+        muatHalaman(wv, html: html2, base: URL(string: "https://muse.ai/")!,
+                    penanda: "Connected") {
+            wv.evaluateJavaScript(ProfilMuse.kodeBacaProfil) { hasil, _ in
+                let r = (hasil as? String) ?? "?"
+                catat("UJI-FOTO \(r.contains("Asisten") && !r.contains("SKILL") ? "PASS" : "FAIL") avatar-sidebar-terbaca hasil=[\(r.prefix(120))]")
+                ujiAntreUpload(wv)
+            }
+        }
+    }
+    func ujiAntreUpload(_ wv: WKWebView) {
+        // Composer uji: tiap change menambah chip lampiran +
+        // tombol Remove attachment, lalu fetch upload ke server
+        // lokal runner; file bernama gagal-* ditolak server 500
+        // dan chip-nya dicabut (meniru muse.ai menolak file).
+        let html = """
+        <html><body style='background:#111;color:#fff;font-family:sans-serif'>
+        <h2>Composer uji upload banyak file</h2>
+        <div id=wadah><div id=chips></div>
+        <textarea placeholder='Message' style='width:320px;height:44px'></textarea>
+        <input type=file id=f multiple></div>
+        <p id=st>menunggu</p>
+        <script>
+        document.getElementById('f').addEventListener('change',function(e){
+          var berkas=e.target.files[0]; if(!berkas)return;
+          var chip=document.createElement('span'); chip.className='chip';
+          chip.textContent=berkas.name+' ';
+          var b=document.createElement('button');
+          b.setAttribute('aria-label','Remove attachment '+berkas.name);
+          b.textContent='x'; chip.appendChild(b);
+          document.getElementById('chips').appendChild(chip);
+          var fd=new FormData(); fd.append('file',berkas);
+          var url=berkas.name.indexOf('gagal')===0?'/upload-gagal':'/upload';
+          fetch(url,{method:'POST',body:fd}).then(function(r){
+            document.getElementById('st').textContent+=' '+berkas.name+':'+r.status;
+            if(!r.ok)chip.remove();
+          });
+        });
+        </script></body></html>
+        """
+        muatHalaman(wv, html: html, base: URL(string: "http://127.0.0.1:8767/")!,
+                    penanda: "Composer uji") {
+            catat("UJI-UPLOAD mulai antre 3 file")
+            sesi.koordinator?.antrekanBerkas([
+                ("satu.txt", "text/plain", Data(repeating: 65, count: 300 * 1024)),
+                ("gagal-dua.txt", "text/plain", Data("ditolak server".utf8)),
+                ("tiga.txt", "text/plain", Data("file ketiga".utf8))
+            ])
+            pantauAntre(wv, sisa: 60)
+        }
+    }
+    func pantauAntre(_ wv: WKWebView, sisa: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            if sesi.statusUnggahan.hasPrefix("Selesai:") {
+                wv.evaluateJavaScript("document.getElementById('chips').innerText") { hasil, _ in
+                    let chips = ((hasil as? String) ?? "")
+                        .replacingOccurrences(of: "\n", with: " ")
+                    let urutBenar = chips.contains("satu.txt")
+                        && chips.contains("tiga.txt")
+                        && !chips.contains("gagal-dua")
+                        && (chips.range(of: "satu.txt")!.lowerBound
+                            < chips.range(of: "tiga.txt")!.lowerBound)
+                    catat("UJI-UPLOAD \(urutBenar ? "PASS" : "FAIL") semua-terkirim-berurutan chips=[\(chips)]")
+                    catat("UJI-UPLOAD \(sesi.statusUnggahan.contains("2 dari 3") && sesi.statusUnggahan.contains("gagal-dua.txt") ? "PASS" : "FAIL") ringkasan-per-file status=[\(sesi.statusUnggahan)]")
+                    catat("UJI-FOTO-UPLOAD SELESAI")
+                }
+            } else if sisa > 0 {
+                pantauAntre(wv, sisa: sisa - 1)
+            } else {
+                catat("UJI-UPLOAD FAIL antre-tidak-selesai status=[\(sesi.statusUnggahan)]")
+                catat("UJI-FOTO-UPLOAD SELESAI")
+            }
+        }
+    }
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("UJI FOTO + UPLOAD v1.0.27").font(.headline).foregroundColor(.yellow)
+            if let akun = akunUji {
+                Kartu {
+                    HStack(spacing: 14) {
+                        AvatarAkun(akun: akun)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(akun.nama).font(.headline).foregroundColor(.white)
+                            if let sub = store.sublabelProfil(akun) {
+                                Text(sub).font(.caption).foregroundColor(.white.opacity(0.75))
+                            }
+                            Text("Ketuk untuk buka sesi").font(.caption)
+                                .foregroundColor(.white.opacity(0.6))
+                        }
+                        Spacer()
+                    }
+                }.environmentObject(store)
+            }
+            if !sesi.statusUnggahan.isEmpty {
+                Text(sesi.statusUnggahan).font(.footnote).foregroundColor(.white)
+                    .padding(10).background(Color.black.opacity(0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            WebAkunView(sesi: sesi).frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(barisLog, id: \.self) {
+                        Text($0).font(.caption2).foregroundColor(.green)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 150)
+        }
+        .padding(10)
+        .background(Color(red: 0.06, green: 0.06, blue: 0.11).ignoresSafeArea())
+        .environmentObject(store).environmentObject(region)
+        .onAppear {
+            ujiLogikaFoto()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                guard let wv = sesi.webView else {
+                    catat("UJI webview nil"); return
+                }
+                ujiEkstraksiLaluUpload(wv)
             }
         }
     }
